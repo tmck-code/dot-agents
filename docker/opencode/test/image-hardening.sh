@@ -32,6 +32,7 @@ docker run --rm --init --entrypoint bash "$IMAGE" -c '
   [[ "$(stat -c %a /etc/opencode/plugins/guard.ts)" == "444" ]]
   [[ ! -w /etc/opencode/opencode.jsonc ]]
   [[ ! -w /etc/opencode/plugins/guard.ts ]]
+  [[ -w /var/log/opencode ]]
 
   # The git safe.directory wildcard is a launcher concern now, scoped to the
   # mounted repo rather than trusted system-wide.

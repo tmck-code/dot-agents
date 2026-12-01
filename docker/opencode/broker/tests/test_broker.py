@@ -434,3 +434,114 @@ def test_grant_values_never_in_events(clients, capsys):
     assert "sekret-xyz" not in capsys.readouterr().out
     issued = [e for e in store.events() if e["action"] == "token.issue"]
     assert issued and json.loads(issued[0]["detail"]) == {"service": "excalidraw"}
+
+
+# --- approval-time GitHub permission check --------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _installation_allows_all(monkeypatch, request):
+    if request.node.get_closest_marker("real_check"):
+        return
+    monkeypatch.setattr(
+        github,
+        "get_installation",
+        lambda *a, **k: {"permissions": {"contents": "admin", "issues": "admin"}},
+    )
+
+
+def _stub_installation(monkeypatch, permissions=None, error=None):
+    def fake(*args, **kwargs):
+        if error:
+            raise error
+        return {"permissions": permissions}
+
+    monkeypatch.setattr(github, "get_installation", fake)
+
+
+def _post(admin, **overrides):
+    body = {
+        "session": "ses_test",
+        "service": "github",
+        "resources": ["owner/repo"],
+        "actions": ["contents:write", "issues:write"],
+        "ttl_seconds": 3600,
+    }
+    body.update(overrides)
+    return admin.post("/v1/leases", json=body, headers={"X-Admin-Token": ADMIN_TOKEN})
+
+
+def test_approval_passes_when_permissions_sufficient(clients, monkeypatch):
+    admin, _, _ = clients
+    _stub_installation(monkeypatch, {"contents": "write", "issues": "write"})
+    assert _post(admin).status_code == 200
+
+
+def test_approval_refused_for_missing_permission(clients, monkeypatch):
+    admin, _, store = clients
+    _stub_installation(monkeypatch, {"contents": "write"})
+    response = _post(admin)
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "owner/repo" in detail
+    assert "issues:write (installation has none)" in detail
+    assert "OPENCODE_LEASE_ACTIONS" in detail
+    assert store.list_leases() == [] if hasattr(store, "list_leases") else True
+
+
+def test_approval_refused_for_insufficient_level(clients, monkeypatch):
+    admin, _, _ = clients
+    _stub_installation(monkeypatch, {"contents": "read", "issues": "write"})
+    detail = _post(admin).json()["detail"]
+    assert "contents:write (installation has read)" in detail
+
+
+def test_write_satisfies_read_and_admin_satisfies_both(clients, monkeypatch):
+    admin, _, _ = clients
+    _stub_installation(monkeypatch, {"contents": "write", "issues": "admin"})
+    response = _post(admin, actions=["contents:read", "issues:write"])
+    assert response.status_code == 200
+
+
+def test_approval_refused_when_app_not_installed(clients, monkeypatch):
+    admin, _, _ = clients
+    _stub_installation(
+        monkeypatch, error=github.GitHubError("lookup returned 404", 502, upstream=404)
+    )
+    response = _post(admin)
+    assert response.status_code == 422
+    assert "GitHub App is not installed on owner/repo" in response.json()["detail"]
+
+
+def test_approval_refused_when_github_errors(clients, monkeypatch):
+    admin, _, _ = clients
+    _stub_installation(monkeypatch, error=github.GitHubError("boom", 502))
+    response = _post(admin)
+    assert response.status_code == 502
+    assert response.json()["detail"].startswith(
+        "Could not check GitHub App permissions for owner/repo: boom."
+    )
+
+
+def test_check_skipped_when_app_unconfigured(tmp_path, monkeypatch):
+    unconfigured = Settings(
+        db_path=str(tmp_path / "b.db"),
+        admin_token=ADMIN_TOKEN,
+        litellm_models=("claude-sonnet",),
+    )
+    _stub_installation(monkeypatch, error=github.GitHubError("must not be called"))
+    admin = TestClient(create_admin_app(unconfigured))
+    assert _post(admin).status_code == 200
+
+
+def test_mint_422_gives_clear_message(clients, monkeypatch):
+    admin, agent, _ = clients
+    lease = _create(admin)
+
+    def refuse(**kwargs):
+        raise github.GitHubError("returned 422", 502, upstream=422)
+
+    monkeypatch.setattr(github, "mint_installation_token", refuse)
+    response = agent.get("/v1/token/github", headers=_auth(lease["lease_token"]))
+    assert response.status_code == 502
+    assert response.json()["detail"].startswith("GitHub refused the token request:")

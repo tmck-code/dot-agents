@@ -194,6 +194,14 @@ cmd_approve() {
   [[ -n "$first_repo" ]] && repo_arg="$first_repo"
   if ! admin_request POST "/v1/leases" -H "Content-Type: application/json" -d "$body"; then
     log_event lease.approve error "" "$repo_arg" "$(jq -nc --arg http "$HTTP_CODE" --arg service "$service" '{http: $http, service: $service}')"
+    # The broker explains 422 (missing App permission / not installed) and 502
+    # (GitHub unreachable) in a plain-string `detail`; print it verbatim.
+    local detail
+    detail="$(jq -r 'if (.detail | type) == "string" then .detail else empty end' <<<"$RESPONSE" 2>/dev/null || true)"
+    if [[ -n "$detail" ]]; then
+      printf '%s\n' "$detail" >&2
+      exit 1
+    fi
     die "could not create lease (http $HTTP_CODE; is the stack running?)"
   fi
   response="$RESPONSE"
@@ -348,7 +356,7 @@ cmd_self() {
 cmd_token() {
   local service="${1:-}"
   [[ "$service" =~ ^[a-z][a-z0-9-]{1,31}$ ]] || die "token needs a service name (github, litellm or a granted service)"
-  :"${LEASE_TOKEN:?LEASE_TOKEN is not set}"
+  : "${LEASE_TOKEN:?LEASE_TOKEN is not set}"
   curl -fsS --max-time 15 \
     -H "Authorization: Bearer $LEASE_TOKEN" \
     "$BROKER_URL/v1/token/$service" | jq .

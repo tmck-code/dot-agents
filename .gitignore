@@ -245,3 +245,6 @@ age.key
 
 # OpenSpec working documents stay local
 openspec/
+
+# Shell libraries for the OpenCode stack (the Python "lib/" rule above would hide them).
+!docker/opencode/stack/lib/

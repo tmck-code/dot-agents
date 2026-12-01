@@ -135,7 +135,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             store.event(
                 lease["lease_id"], "github.mint", "error", {"reason": str(exc)}
             )
-            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+            detail = str(exc)
+            if exc.upstream == 422:
+                detail = (
+                    "GitHub refused the token request: a requested permission is "
+                    "not granted to the App installation (or the App is not "
+                    "installed on this repo). Ask the operator to fix the App "
+                    "permissions or re-approve with fewer actions."
+                )
+            elif exc.upstream == 404:
+                detail = (
+                    "GitHub refused the token request: the App is not installed "
+                    "on this repo. Ask the operator to install the App on it or "
+                    "re-approve without GitHub access."
+                )
+            raise HTTPException(status_code=exc.status, detail=detail) from exc
         store.set_github_token(
             lease["lease_id"], payload["token"], payload["expires_at"]
         )

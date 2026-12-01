@@ -156,8 +156,9 @@ RUN set -eux; \
       /home/agent/.cache/opencode \
       /home/agent/.npm \
       /home/agent/.claude \
-      /home/agent/.agents; \
-    chown -R agent:"${GROUP_NAME}" /home/agent
+      /home/agent/.agents \
+      /var/log/opencode; \
+    chown -R agent:"${GROUP_NAME}" /home/agent /var/log/opencode
 
 # System OpenCode policy and plugins. Root-owned and not writable by the agent,
 # so neither the agent nor a project can re-enable a denied provider or tool.

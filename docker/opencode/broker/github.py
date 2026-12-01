@@ -16,9 +16,12 @@ import jwt
 
 
 class GitHubError(RuntimeError):
-    def __init__(self, message: str, status: int = 502) -> None:
+    def __init__(
+        self, message: str, status: int = 502, upstream: int | None = None
+    ) -> None:
         super().__init__(message)
         self.status = status
+        self.upstream = upstream  # HTTP status GitHub returned, if any
 
 
 @dataclass(frozen=True)
@@ -55,6 +58,61 @@ def repo_permissions(actions: list[str]) -> dict[str, str]:
     return permissions or {"contents": "read"}
 
 
+LEVELS = {"read": 1, "write": 2, "admin": 3}
+
+
+def missing_permissions(
+    wanted: dict[str, str], granted: dict[str, str]
+) -> list[tuple[str, str, str]]:
+    """Return (name, required, current) for each wanted permission not granted.
+
+    write satisfies read; admin satisfies both. Current is 'none' if absent.
+    """
+    missing = []
+    for name, level in wanted.items():
+        have = granted.get(name, "none")
+        if LEVELS.get(have, 0) < LEVELS[level]:
+            missing.append((name, level, have))
+    return missing
+
+
+def get_installation(
+    app: GitHubApp,
+    owner: str,
+    repo: str,
+    *,
+    api_url: str,
+    timeout: float,
+    installation_id: str = "",
+) -> dict[str, Any]:
+    """Fetch the installation (id and permissions) with the App JWT."""
+    token = app.sign()
+    base = api_url.rstrip("/")
+    if installation_id:
+        url = f"{base}/app/installations/{installation_id}"
+    else:
+        url = f"{base}/repos/{owner}/{repo}/installation"
+    try:
+        response = httpx.get(
+            url,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+            timeout=timeout,
+        )
+    except httpx.HTTPError as exc:
+        raise GitHubError(f"GitHub installation lookup failed: {exc}") from exc
+    if response.status_code != 200:
+        raise GitHubError(
+            f"GitHub installation lookup returned {response.status_code}",
+            502,
+            upstream=response.status_code,
+        )
+    return response.json()
+
+
 def find_installation(
     app: GitHubApp,
     owner: str,
@@ -79,7 +137,9 @@ def find_installation(
         raise GitHubError(f"GitHub installation lookup failed: {exc}") from exc
     if response.status_code != 200:
         raise GitHubError(
-            f"GitHub installation lookup returned {response.status_code}", 502
+            f"GitHub installation lookup returned {response.status_code}",
+            502,
+            upstream=response.status_code,
         )
     return str(response.json()["id"])
 
@@ -117,7 +177,9 @@ def mint_installation_token(
         raise GitHubError(f"GitHub token request failed: {exc}") from exc
     if response.status_code not in {200, 201}:
         raise GitHubError(
-            f"GitHub token request returned {response.status_code}", 502
+            f"GitHub token request returned {response.status_code}",
+            502,
+            upstream=response.status_code,
         )
     payload = response.json()
     if "token" not in payload or "expires_at" not in payload:

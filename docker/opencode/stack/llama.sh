@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One-command local-model workflow for the hardened OpenCode stack.
 #
+#   ./stack/llama.sh ensure    # start only if not healthy, reuse or approve a lease
 #   ./stack/llama.sh up        # resolve model, start profile, approve qwen-local lease
 #   ./stack/llama.sh lease     # approve another qwen-local lease
 #   ./stack/llama.sh status    # show the container, health and context
@@ -21,6 +22,15 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+# shellcheck source=stack/lib/lease-git.sh disable=SC1091
+. stack/lib/lease-git.sh
+# shellcheck source=stack/lib/github-app.sh disable=SC1091
+. stack/lib/github-app.sh
+# shellcheck source=stack/lib/lease-ensure.sh disable=SC1091
+. stack/lib/lease-ensure.sh
+# shellcheck source=stack/lib/stack-health.sh disable=SC1091
+. stack/lib/stack-health.sh
+
 BASE=(docker compose -f stack/docker-compose.yml)
 GPU_OVERRIDE=(-f stack/docker-compose.llama-gpu.yml)
 command_name="${1:-up}"
@@ -33,8 +43,11 @@ usage() {
 Usage: llama.sh <command> [options]
 
 Commands:
+  ensure           Start the llama profile only when not healthy; reuse or approve a lease
   up [--no-lease]  Resolve the model, start the llama profile, approve a lease
   lease            Approve a qwen-local lease against an already-running stack
+
+Options (up/lease/ensure): --new-lease approves a new lease even when the saved one is valid.
   status           Show container state, health and model context
   logs             Follow llama.cpp logs
   down             Stop the llama service; leave the rest of the stack running
@@ -83,7 +96,17 @@ resolve_model() {
 ensure_stack_env() {
   # shellcheck disable=SC1091
   . stack/lib/secrets.sh
+  # shellcheck disable=SC1091
+  . stack/lib/rootless.sh
   validate_egress_subnet || exit 1
+  # stack.env is read before the defaults so explicit values win.
+  if [[ -f stack/secrets/stack.env ]]; then
+    set -a
+    # shellcheck disable=SC1091
+    . stack/secrets/stack.env
+    set +a
+  fi
+  default_rootless_ids
   ensure_stack_secrets stack/secrets
   if [[ -f stack/secrets/stack.env ]]; then
     set -a
@@ -100,21 +123,40 @@ load_admin_token() {
 
 approve_lease() {
   load_admin_token
-  local session="${OPENCODE_SESSION_ID:-${LLAMA_SESSION:-${USER:-agent}-llama}}"
-  local ttl="${LLAMA_TTL:-1h}"
-  echo "llama: approving a qwen-local lease (session=$session ttl=$ttl)"
-  ./bin/lease approve \
-    --session "$session" \
-    --service litellm \
-    --model qwen-local \
-    --ttl "$ttl"
-  cat <<EOF
+  LEASE_SESSION_NAME="${LLAMA_SESSION:-}"
+  ensure_lease qwen-local "${LLAMA_TTL:-1h}" || return 1
+  cat <<MSG
 
 llama: local model is ready.
   OpenCode model: litellm/qwen-local
   Launch with:    OPENCODE_MODEL=litellm/qwen-local make run
   Or switch in the TUI: /model litellm/qwen-local
-EOF
+MSG
+}
+
+# Start the llama profile only when the stack is not healthy.
+cmd_ensure() {
+  while (($#)); do
+    case "$1" in
+      --new-lease) LEASE_FORCE_NEW=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "unknown ensure option: $1" ;;
+    esac
+  done
+  ensure_stack_env
+  ensure_github_app
+  local args
+  mapfile -t args < <(compose_cmd)
+  if stack_is_healthy "${args[@]}"; then
+    echo "llama: stack is running"
+  else
+    resolve_model
+    echo "llama: starting the stack with the llama profile (this can take a minute)"
+    "${args[@]}" up -d --wait
+    register_keygen_key stack/secrets/litellm-keygen.key
+  fi
+  LEASE_SESSION_NAME="${LLAMA_SESSION:-}"
+  ensure_lease qwen-local "${LLAMA_TTL:-1h}"
 }
 
 cmd_up() {
@@ -122,6 +164,7 @@ cmd_up() {
   while (($#)); do
     case "$1" in
       --no-lease) no_lease=1; shift ;;
+      --new-lease) LEASE_FORCE_NEW=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) die "unknown up option: $1" ;;
     esac
@@ -131,6 +174,7 @@ cmd_up() {
   gpu="$(detect_gpu)"
   resolve_model
   ensure_stack_env
+  ensure_github_app
   echo "llama: starting with LLAMA_GPU=$gpu LLAMA_CTX_SIZE=${LLAMA_CTX_SIZE:-65536}"
   local args=("${BASE[@]}" --profile llama)
   ((gpu)) && args+=("${GPU_OVERRIDE[@]}")
@@ -144,7 +188,13 @@ cmd_up() {
 }
 
 cmd_lease() {
+  [[ "${1:-}" == "--new-lease" ]] && LEASE_FORCE_NEW=1
   ensure_stack_env
+  ensure_github_app
+  if [[ "${GITHUB_APP_JUST_CONFIGURED:-}" == 1 ]]; then
+    echo "llama: recreating the broker with the new App credentials"
+    "${BASE[@]}" up -d --wait broker
+  fi
   approve_lease
 }
 
@@ -187,6 +237,7 @@ cmd_down() {
 }
 
 case "$command_name" in
+  ensure) cmd_ensure "$@" ;;
   up) cmd_up "$@" ;;
   lease) cmd_lease "$@" ;;
   status) cmd_status "$@" ;;

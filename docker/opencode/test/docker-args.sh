@@ -125,4 +125,38 @@ jq -e 'select(.event == "docker_args.override" and .outcome == "warn"
               and .detail.flag == "--network=host")' "$audit" >/dev/null \
   || fail "no docker_args.override audit line"
 
+# --- staged OpenCode config ---------------------------------------------------------
+cfg="$tmp/xdg-config/opencode"
+mkdir -p "$cfg/plugins" "$cfg/private"
+printf '{"password": "host-secret-password"}\n' > "$cfg/service.json"
+chmod 0600 "$cfg/service.json"
+printf 'host-tmp\n' > "$cfg/service.json.tmp"
+printf '{"model": "x"}\n' > "$cfg/opencode.jsonc"
+printf 'plugin\n' > "$cfg/plugins/a.ts"
+printf 'secret\n' > "$cfg/secret.json"
+chmod 0600 "$cfg/secret.json"
+printf 'hidden\n' > "$cfg/private/file"
+chmod 0700 "$cfg/private"
+before="$(cd "$cfg" && find . -printf '%p %m\n' | sort; cat service.json opencode.jsonc)"
+
+launch env XDG_CONFIG_HOME="$tmp/xdg-config" ./run.sh --shell -c true
+[[ $status -eq 0 ]] || { cat "$tmp/err" >&2; fail "staged config run exited $status"; }
+run_line="$(grep '^run --rm --init' "$tmp/log")"
+staged="$(grep -o -- '-v [^ ]*/opencode-config:/home/agent/.config/opencode:ro' <<<"$run_line" | head -1 | sed 's/^-v //; s/:.*//')"
+[[ -n "$staged" ]] || fail "safe mode did not mount a staged opencode-config read-only"
+[[ "$run_line" != *"$cfg:/home/agent/.config/opencode"* ]] || fail "host config dir is mounted"
+[[ -d "$staged" ]] || fail "staged config dir $staged does not exist"
+[[ "$(stat -c %a "$staged")" == 755 ]] || fail "staged dir is not mode 755"
+password="$(jq -r '.password' "$staged/service.json")"
+[[ -n "$password" && "$password" != null && ${#password} -ge 32 ]] || fail "staged service.json has no usable password"
+[[ "$password" != host-secret-password ]] || fail "staged service.json has the host password"
+[[ "$(stat -c %a "$staged/service.json")" == 644 ]] || fail "staged service.json is not mode 644"
+[[ ! -e "$staged/service.json.tmp" ]] || fail "host service.json.tmp was copied"
+[[ ! -e "$staged/secret.json" ]] || fail "mode 0600 host file was copied"
+[[ ! -e "$staged/private" ]] || fail "mode 0700 host directory was copied"
+cmp -s "$cfg/opencode.jsonc" "$staged/opencode.jsonc" || fail "ordinary config file missing from staged copy"
+cmp -s "$cfg/plugins/a.ts" "$staged/plugins/a.ts" || fail "nested config file missing from staged copy"
+after="$(cd "$cfg" && find . -printf '%p %m\n' | sort; cat service.json opencode.jsonc)"
+[[ "$before" == "$after" ]] || fail "host config dir changed"
+
 echo "docker-args: ok"

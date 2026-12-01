@@ -10,7 +10,8 @@
 # litellm-master.key, litellm-keygen.key, postgres-password, llama-api-key) are
 # created on first run, one file each, and are never overwritten.
 #
-#   ./stack/online.sh up        # start the stack and approve a lease
+#   ./stack/online.sh ensure    # start the stack only if needed, reuse or approve a lease
+#   ./stack/online.sh up        # start the stack and ensure a lease (--new-lease forces one)
 #   ./stack/online.sh lease     # approve another lease
 #   ./stack/online.sh status    # show the stack containers
 #   ./stack/online.sh logs      # follow LiteLLM logs
@@ -28,6 +29,15 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+# shellcheck source=stack/lib/lease-git.sh disable=SC1091
+. stack/lib/lease-git.sh
+# shellcheck source=stack/lib/github-app.sh disable=SC1091
+. stack/lib/github-app.sh
+# shellcheck source=stack/lib/lease-ensure.sh disable=SC1091
+. stack/lib/lease-ensure.sh
+# shellcheck source=stack/lib/stack-health.sh disable=SC1091
+. stack/lib/stack-health.sh
 
 BASE=(docker compose -f stack/docker-compose.yml)
 command_name="${1:-up}"
@@ -52,7 +62,8 @@ usage() {
 Usage: online.sh <command> [options]
 
 Commands:
-  up        Start the base stack and approve a lease for an online model
+  ensure    Start the stack only when it is not healthy; reuse or approve a lease
+  up        Start the base stack and ensure a lease for an online model
   lease     Approve another lease against an already-running stack
   status    Show the stack containers
   logs      Follow LiteLLM logs
@@ -64,6 +75,7 @@ Options (up/lease):
   --keepass-db PATH        KeePassXC database (default ~/.secrets.kdbx)
   --keepass-entry ENTRY    Entry path; defaults to the provider key name
   --no-keepass             Do not try to resolve a missing key from KeePassXC
+  --new-lease              Approve a new lease even when the saved one is valid
 
 Environment:
   OPENCODE_MODEL (default litellm/deepseek-chat), OPENCODE_MODEL_TTL (default 8h),
@@ -80,7 +92,17 @@ EOF
 ensure_stack_env() {
   # shellcheck disable=SC1091
   . stack/lib/secrets.sh
+  # shellcheck disable=SC1091
+  . stack/lib/rootless.sh
   validate_egress_subnet || exit 1
+  # stack.env is read before the defaults so explicit values win.
+  if [[ -f stack/secrets/stack.env ]]; then
+    set -a
+    # shellcheck disable=SC1091
+    . stack/secrets/stack.env
+    set +a
+  fi
+  default_rootless_ids
   ensure_stack_secrets stack/secrets
   if [[ -f stack/secrets/stack.env ]]; then
     set -a
@@ -170,6 +192,7 @@ parse_options() {
       --keepass-db) KEEPASS_DB="${2:?--keepass-db needs a value}"; shift 2 ;;
       --keepass-entry) KEEPASS_ENTRY="${2:?--keepass-entry needs a value}"; shift 2 ;;
       --no-keepass) USE_KEEPASS=0; shift ;;
+      --new-lease) LEASE_FORCE_NEW=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) die "unknown option: $1 (try --help)" ;;
     esac
@@ -177,25 +200,21 @@ parse_options() {
 }
 
 approve_lease() {
-  local session="${OPENCODE_SESSION_ID:-${OPENCODE_SESSION:-${USER:-agent}-online}}"
-  echo "online: approving a $MODEL_ALIAS lease (session=$session ttl=$TTL)"
-  ./bin/lease approve \
-    --session "$session" \
-    --service litellm \
-    --model "$MODEL_ALIAS" \
-    --ttl "$TTL"
-  cat <<EOF
+  LEASE_SESSION_NAME="${OPENCODE_SESSION:-}"
+  ensure_lease "$MODEL_ALIAS" "$TTL" || return 1
+  cat <<MSG
 
 online: stack is ready.
   OpenCode model: $MODEL_ID
   Launch with:    make run
   If the TUI uses another model, run: /model $MODEL_ID
-EOF
+MSG
 }
 
 cmd_up() {
   parse_options "$@"
   ensure_stack_env
+  ensure_github_app
   ensure_provider_key
   echo "online: starting the base stack (no llama profile)"
   "${BASE[@]}" up -d --build --wait
@@ -203,9 +222,31 @@ cmd_up() {
   approve_lease
 }
 
+# Start the stack only when it is not healthy; never recreate a healthy one.
+cmd_ensure() {
+  parse_options "$@"
+  ensure_stack_env
+  ensure_github_app
+  ensure_provider_key
+  if stack_is_healthy "${BASE[@]}"; then
+    echo "online: stack is running"
+  else
+    echo "online: starting the base stack (this can take a minute)"
+    "${BASE[@]}" up -d --build --wait
+    register_keygen_key stack/secrets/litellm-keygen.key
+  fi
+  LEASE_SESSION_NAME="${OPENCODE_SESSION:-}"
+  ensure_lease "$MODEL_ALIAS" "$TTL"
+}
+
 cmd_lease() {
   parse_options "$@"
   ensure_stack_env
+  ensure_github_app
+  if [[ "${GITHUB_APP_JUST_CONFIGURED:-}" == 1 ]]; then
+    echo "online: recreating the broker with the new App credentials"
+    "${BASE[@]}" up -d --wait broker
+  fi
   ensure_provider_key
   approve_lease
 }
@@ -224,6 +265,7 @@ cmd_down() {
 }
 
 case "$command_name" in
+  ensure) cmd_ensure "$@" ;;
   up) cmd_up "$@" ;;
   lease) cmd_lease "$@" ;;
   status) cmd_status "$@" ;;

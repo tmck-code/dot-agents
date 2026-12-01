@@ -56,3 +56,12 @@ Run as `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/scripts/gate.sh" [-t secs] [-s secs
 - After a fix rerun only that file/`-k`; full suite once more, at the end.
 - Final sweep: one combined command (e.g. `make -k lint typecheck test`), not one background gate per target.
 - Crash (non-zero, `reason=stall|timeout|crash-in-log`, collected ≠ ran): report verbatim; change config before rerunning.
+
+## Subagents
+
+- Worker subagents run on sonnet unless I say otherwise. Never let them inherit the orchestrator model (e.g. Fable/Opus). Always pass `model` explicitly.
+- The `spec-implementer` agent runs on opus (pass `model: "opus"`). The children it starts run on sonnet; it passes `model: "sonnet"` to each.
+- When correcting or killing a subagent, confirm its ID and task before stopping it.
+- When I ask to stop or wrap up, stop EVERY running subagent first. Then list which ones were stopped and confirm none are still running before writing the handoff.
+- Scope audit and research subagents tightly. If one runs longer than about 10 minutes or its context grows very large, check in with me instead of letting it continue.
+

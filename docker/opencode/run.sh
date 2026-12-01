@@ -147,6 +147,29 @@ log_event() {
 }
 
 # ---- repo and session helpers ---------------------------------------------------
+# github_ssh_to_https URL: print https://github.com/OWNER/REPO.git for a GitHub
+# SSH remote URL, else print nothing. Pure: no git, no network.
+# BEGIN github_ssh_to_https
+github_ssh_to_https() {
+  local url="$1" path owner repo
+  local re_scp='^git@[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm]:([^/]+)/([^/]+)$'
+  local re_ssh='^ssh://(git@)?[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm](:22)?/([^/]+)/([^/]+)$'
+  if [[ "$url" =~ $re_scp ]]; then
+    owner="${BASH_REMATCH[1]}" repo="${BASH_REMATCH[2]}"
+  elif [[ "$url" =~ $re_ssh ]]; then
+    owner="${BASH_REMATCH[3]}" repo="${BASH_REMATCH[4]}"
+  else
+    return 0
+  fi
+  repo="${repo%.git}"
+  local name_re='^[A-Za-z0-9_.][A-Za-z0-9_.-]*$'
+  [[ "$owner" =~ $name_re && "$repo" =~ $name_re ]] || return 0
+  [[ "$owner" != *..* && "$repo" != *..* ]] || return 0
+  [[ "$owner" != . && "$repo" != . ]] || return 0
+  printf 'https://github.com/%s/%s.git\n' "$owner" "$repo"
+}
+# END github_ssh_to_https
+
 resolve_repo_root() {
   # Repo to expose. Default to the git root of the caller's directory, so
   # running from a subdirectory uses the whole repo; fall back to $PWD outside
@@ -501,13 +524,9 @@ if (( ! unsafe )) && [[ "$image_uid" =~ ^[0-9]+$ && "$image_uid" == "$(id -u)" ]
 fi
 
 # ---- container engine isolation -------------------------------------------------
-docker_security_options() {
-  docker info --format '{{json .SecurityOptions}}' 2>/dev/null || true
-}
-
-docker_is_rootless() {
-  [[ "$(docker_security_options)" == *name=rootless* ]]
-}
+# docker_security_options and docker_is_rootless are shared with the stack launchers.
+# shellcheck source=stack/lib/rootless.sh disable=SC1091
+. "$SCRIPT_DIR/stack/lib/rootless.sh"
 
 # Safe mode needs an engine where container uids do not map to host user files:
 # macOS (always a VM), Docker Desktop, rootless Docker, or userns-remap.
@@ -606,7 +625,7 @@ create_session_workspace() {
   if [[ "$origin_url" == https://* ]]; then
     origin_url="$(sed -E 's#^(https://)[^/@]*@#\1#' <<<"$origin_url")"
   else
-    origin_url=""
+    origin_url="$(github_ssh_to_https "$origin_url")"
   fi
 
   # Clone from the common dir (the only host git path mounted, read-only). With
@@ -694,7 +713,47 @@ stage_claude_dir() {
   chmod 0644 "$dest/settings.json"
 }
 
-LEASE_TOKEN_FILE="${LEASE_TOKEN_FILE:-$STATE_DIR/lease-token}"
+# Build the staged, read-only copy of the OpenCode config dir at <dest>. The
+# host service.json, service-*.json and *.tmp files at the top level are not
+# copied, so the host server password never enters the session. Entries that
+# the agent uid could not read on the host (no o+r on files, no o+rx on
+# directories) are removed from the copy; nothing is made readable. A fresh
+# service.json with a random password is written, because OpenCode needs a
+# readable password and cannot write one into a read-only directory.
+stage_config_dir() {
+  local dest="$1" entry name password
+  mkdir -p "$dest"
+  chmod 0755 "$dest"
+  shopt -s dotglob nullglob
+  for entry in "$CONFIG_DIR"/*; do
+    name="${entry##*/}"
+    case "$name" in
+      service.json|service-*.json|*.tmp) continue ;;
+    esac
+    (
+      umask 022
+      cp -RL --no-preserve=ownership "$entry" "$dest/$name" 2>/dev/null \
+        || cp -RL "$entry" "$dest/$name"
+    ) || echo "warning: could not fully copy $entry into the staged OpenCode config dir" >&2
+  done
+  shopt -u dotglob nullglob
+  find "$dest" -mindepth 1 \
+    \( -type d ! -perm -o+rx -prune -exec chmod -R u+rwX {} \; -exec rm -rf {} \; \) -o \
+    \( ! -type d ! -perm -o+r -exec rm -f {} \; \) 2>/dev/null || true
+  password="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  jq -n --arg password "$password" '{password: $password}' > "$dest/service.json"
+  chmod 0644 "$dest/service.json"
+}
+
+# Per-repo lease token file (naming shared with stack/lib/lease-git.sh). An
+# explicit LEASE_TOKEN_FILE wins; the old global lease-token file is only a
+# read fallback and needs no migration.
+# shellcheck source=stack/lib/lease-git.sh disable=SC1091
+. "$SCRIPT_DIR/stack/lib/lease-git.sh"
+if [[ -z "${LEASE_TOKEN_FILE:-}" ]]; then
+  LEASE_TOKEN_FILE="$(lease_token_file_for_repo "$(lease_repo)")"
+  [[ -f "$LEASE_TOKEN_FILE" ]] || LEASE_TOKEN_FILE="$STATE_DIR/lease-token"
+fi
 BROKER_URL_IN_CONTAINER="${BROKER_URL:-http://broker:8080}"
 PROXY_URL="http://squid:3128"
 NO_PROXY_VALUE="litellm,broker,squid,excalidraw,localhost,127.0.0.1,::1"
@@ -793,7 +852,8 @@ if (( ! unsafe )); then
   safe_preflight
   create_session_workspace
   stage_claude_dir "$SESSION_DIR/claude"
-  if ! check_other_readable "$SESSION_DIR/claude"; then
+  stage_config_dir "$SESSION_DIR/opencode-config"
+  if ! check_other_readable "$SESSION_DIR/claude" || ! check_other_readable "$SESSION_DIR/opencode-config"; then
     echo "       Session $SESSION_ID was created; remove it with: run.sh clean $SESSION_ID" >&2
     exit 1
   fi
@@ -914,7 +974,8 @@ fi
 
 # Claude-compatible skills live in ~/.claude and, for OpenCode, ~/.agents.
 # Config and plugins are read-only: a session may edit the repo, not its own
-# policy. State and cache go to dedicated volumes in safe mode.
+# policy. In safe mode the OpenCode config is a per-session staged copy with a
+# generated service.json. State and cache go to dedicated volumes.
 if (( unsafe )); then
   docker_args+=(
     -v "$CLAUDE_DIR:/home/agent/.claude"
@@ -926,7 +987,7 @@ if (( unsafe )); then
 else
   docker_args+=(
     -v "$SESSION_DIR/claude:/home/agent/.claude:ro"
-    -v "$CONFIG_DIR:/home/agent/.config/opencode:ro"
+    -v "$SESSION_DIR/opencode-config:/home/agent/.config/opencode:ro"
     -v "opencode-data:/home/agent/.local/share/opencode"
     -v "opencode-state:/home/agent/.local/state/opencode"
     -v "opencode-cache:/home/agent/.cache/opencode"

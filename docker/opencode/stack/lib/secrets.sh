@@ -53,6 +53,11 @@ ensure_empty_file() {
 ensure_stack_secrets() {
   local dir="$1"
   # Secret files belong to the invoking user; compose runs the broker as that user.
+  # On a rootless daemon that user is container uid 0 (see rootless.sh), so every
+  # caller gets the rootless default here before the `id -u` default below.
+  # shellcheck disable=SC1091
+  . "${BASH_SOURCE[0]%/*}/rootless.sh"
+  default_rootless_ids
   export OPENCODE_UID="${OPENCODE_UID:-$(id -u)}" OPENCODE_GID="${OPENCODE_GID:-$(id -g)}"
   mkdir -p "$dir" "$dir/services"
   chmod 700 "$dir" "$dir/services"

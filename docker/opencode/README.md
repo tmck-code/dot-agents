@@ -30,7 +30,8 @@ security stack around it:
 - **Image**: non-root `agent`, digest-pinned bases, no `sudo`, no embedded
   secrets, read-only system policy at `/etc/opencode/opencode.jsonc`.
 - **Launcher**: `--cap-drop=ALL`, `--security-opt=no-new-privileges`, PID,
-  memory, CPU and file-descriptor limits. Host config is mounted read-only;
+  memory, CPU and file-descriptor limits. A staged copy of the host config is
+  mounted read-only;
   state and caches use dedicated volumes. No `~/.ssh`, no `~/.config/gh`, no
   `host.docker.internal`, no provider root keys.
 - **Network**: only `opencode-agent` (`internal: true`). Squid is the only
@@ -81,6 +82,9 @@ Any argument other than `--shell` is passed to the `opencode` entrypoint, so
 `run`, `auth`, `debug paths`, `--continue`, etc. behave as normal. With no
 arguments it opens the TUI.
 
+For the secure stack, use `opencode-docker [run.sh args]` instead. It starts or
+reuses the stack and a per-repo lease first. See [Secure stack](#secure-stack).
+
 `make run` targets the git repo containing this directory (via
 `git rev-parse --show-toplevel`). `run.sh` targets the git root of the caller's
 `$PWD` (or `$PWD` itself outside git), so running it from a subdirectory still
@@ -106,7 +110,7 @@ mounts. Safe mode is described under [Secure stack](#secure-stack).
 | main working tree (linked worktrees) | same absolute path | read-only; keeps `~/.claude` symlinks resolving | absent |
 | `${CLAUDE_CONFIG_DIR:-~/.claude}` | `/home/agent/.claude` | read-write; skills, commands | staged allowlist, read-only |
 | `~/.agents` (if present) | `/home/agent/.agents` | read-write; OpenCode skills | read-only |
-| `${XDG_CONFIG_HOME:-~/.config}/opencode` | `/home/agent/.config/opencode` | read-write; config, including `cli.json` | read-only |
+| `${XDG_CONFIG_HOME:-~/.config}/opencode` | `/home/agent/.config/opencode` | read-write; config, including `cli.json` | per-session staged copy, read-only; no host `service.json` |
 | local plugin dirs listed in `cli.json` | same absolute path | read-only; keeps absolute `plugins` entries resolvable | read-only |
 | `${XDG_DATA_HOME:-~/.local/share}/opencode` | `/home/agent/.local/share/opencode` | read-write; auth, sessions, db | named volume `opencode-data` |
 | `${XDG_STATE_HOME:-~/.local/state}/opencode` | `/home/agent/.local/state/opencode` | read-write | named volume `opencode-state` |
@@ -140,11 +144,47 @@ mount; it works in a session clone instead.
 
 ## Git and GitHub
 
+### One-command App setup
+
+Safe mode never mounts `~/.ssh` or `~/.config/gh`; git and gh get short-lived
+GitHub App installation tokens from the broker instead. Create the App once:
+
+```bash
+./scripts/github-app-setup.sh
+```
+
+The script opens GitHub's App Manifest flow, exchanges the one-time code for the
+App id and private key, stores them in KeePassXC (`github/app-id`, and the PEM as
+the `github-app.pem` attachment on `github/app`), extracts them into
+`stack/secrets/` through `scripts/opencode-secrets.sh`, and waits until you
+install the App on your repositories. Nothing secret is printed.
+
+After that, every session is credential-free: `git push`, `gh pr` and `gh api`
+mint repo-scoped tokens at call time. Options: `--org` to create the App under an
+organisation, `--no-keepass` to write `stack/secrets/` directly, `--force` to
+replace an existing App.
+
+You do not normally need to run it by hand: the first `online.sh up` or
+`llama.sh up` detects the missing App and offers to run the setup, then re-reads
+`stack.env` so the broker starts with the new App id. GitHub has no API for
+creating an App without an owner consenting in a browser, so that one interaction
+cannot be skipped. `OPENCODE_GITHUB_SETUP=skip` disables the prompt;
+`OPENCODE_GITHUB_SETUP=force` runs the setup without asking (still needs a
+terminal for the browser flow).
+
+The stack launchers approve leases with `--service all`, the current origin as
+`--repo`, and `contents:write,pull_requests:write,issues:write`, so a session can
+push. Override with `OPENCODE_LEASE_REPO`, `OPENCODE_LEASE_ACTIONS` and
+`OPENCODE_LEASE_SERVICE`.
+
 Git is preconfigured for bind-mounted repos (`safe.directory=*`), and
 `~/.gitconfig` is mounted read-only so your name, email, aliases and colour
 settings apply inside the container. `git-lfs` is installed and registered
 system-wide, so repos that use LFS (and the `filter.lfs.*` config in the
 mounted `~/.gitconfig`) clone and check out normally.
+
+The mounts described below apply to `--unsafe` and to `--with-ssh`/`--with-gh`;
+safe mode uses the lease broker instead.
 
 SSH remotes work in two ways, and you get both when they are available:
 
@@ -293,19 +333,31 @@ systemctl --user enable --now docker
 
 The stack networks and volumes are created again on the rootless daemon.
 
+The stack launchers (`stack/online.sh`, `stack/llama.sh`) detect a rootless daemon
+and default `OPENCODE_UID`, `OPENCODE_GID`, `LLAMA_UID` and `LLAMA_GID` to `0`, so
+services can read the 0600 files in `stack/secrets/`. A value set in the
+environment or in `stack/secrets/stack.env` wins. Rootful daemons keep the host uid.
+
 Under rootless Docker, uid 60917 in the container is host uid
 `subuid_start + 60917`, and that uid owns none of your files. So:
 
 - **Read-only mounts must be world-readable.** The staged `~/.claude`, the
-  OpenCode config and the host `<git-common-dir>/objects` need `o+r` on files
+  staged OpenCode config and the host `<git-common-dir>/objects` need `o+r` on files
   and `o+rx` on directories. `run.sh` checks the staged directory and the
   objects directory and names the first path that fails. A repository created
   with `umask 077` fails this check.
 - **Writable content is created by the container.** The session clone is created
   by uid 60917, so it is owned by the mapped uid and no file of yours changes
   owner.
-- **Mode 0600 host files are unreadable to the agent.** For example
-  `~/.config/opencode/service.json`. This is intended.
+- **The OpenCode config is a per-session staged copy.** `run.sh` copies
+  `~/.config/opencode` into the session directory (symlinks followed) and
+  mounts the copy read-only. Host files that are not world-readable (no `o+r`)
+  and directories without `o+rx` are left out of the copy, because the agent
+  could not read them before either. Host `service.json`, `service-*.json` and
+  `*.tmp` files are never copied. `run.sh` writes a new `service.json` with a
+  random password for each session, because OpenCode needs a readable password
+  and cannot write one into a read-only directory. Edits to the host config are
+  not visible to a running session.
 
 On macOS, Docker Desktop file sharing presents shared files as owned by the
 accessing uid, so uid 60917 reads and writes them without `chown`. No subuid
@@ -380,18 +432,34 @@ KEEPASSXC_DB=~/.secrets.kdbx \
   ./scripts/opencode-secrets.sh --source keepassxc \
   --entry DEEPSEEK_API_KEY=DEEPSEEK_API_KEY --merge
 
-# 3. Start the stack and approve an online-model lease (deepseek-chat by
-#    default). This does not start the optional llama.cpp profile.
-make online-up
+# 3. Run OpenCode from the repo you want to work on. The launcher ensures
+#    the stack and a lease for that repo. The default model is
+#    litellm/deepseek-chat. The optional llama.cpp profile is not started.
+opencode-docker
 
 # 4. Optional: start the Excalidraw renderer sidecar.
 make excalidraw-up
-
-# 5. Run OpenCode. The default model is litellm/deepseek-chat.
-make run
 ```
 
-`make shell` opens the same container with bash instead of the TUI.
+`opencode-docker` does these steps, in order:
+
+1. If `DOCKER_HOST` is unset and `$XDG_RUNTIME_DIR/docker.sock` exists, it
+   exports `DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock`. An explicit
+   `DOCKER_HOST` wins. This is not done with `--unsafe`.
+2. It runs `make online-ensure` (or `llama-ensure` with `--stack-local`). This
+   checks health read-only and starts the stack only if it is not healthy. A
+   healthy stack is not restarted.
+3. It ensures a lease for the repo (see [Git, gh and
+   leases](#git-gh-and-leases)).
+4. It starts the container.
+
+`make online-up` and `make llama-up` still work if you want to start the stack
+by hand. `make run` also still works after `make online-up`. `make shell` opens
+the same container with bash instead of the TUI.
+
+New make targets: `online-ensure`, `llama-ensure`, `test-lease-ensure` and
+`test-launcher`. The last two run the shell tests for the ensure logic and the
+launcher.
 
 To use a different online model, export `OPENCODE_MODEL` before both the lease
 and the launch, or use `/model` inside OpenCode:
@@ -429,7 +497,9 @@ key; an already-issued installation token remains valid until GitHub expires it.
 
 | Flag | Effect |
 |---|---|
-| (none) | Safe mode: rootless Docker required, internal network, dropped capabilities, resource limits, read-only staged config, session clone, scoped git config, lease credentials |
+| (none), `--stack` | Ensures the stack and a per-repo lease, then starts safe mode. `--stack` is accepted and is the same as the default. Safe mode: rootless Docker required, internal network, dropped capabilities, resource limits, read-only staged config (OpenCode config copied per session, generated `service.json`), session clone, scoped git config, lease credentials |
+| `--stack-local` | Ensure the llama.cpp profile (`make llama-ensure`) and set `OPENCODE_MODEL=litellm/qwen-local` |
+| `--down`, `--status` | Stop or show the stack |
 | `--shell` | bash in the same hardened container |
 | `--read-only` | Read-only rootfs plus tmpfs `/tmp`, `/run` and named writable volumes for home/caches |
 | `--with-ssh` | Mount `~/.ssh` read-only and forward `SSH_AUTH_SOCK` on Linux (warns) |
@@ -481,6 +551,50 @@ lease is active. The App private key stays in the broker container's read-only
 secret mount. A leaked installation token expires on GitHub's schedule; after
 revocation the broker refuses to mint a replacement.
 
+A lease only yields GitHub tokens when all three hold: its service is `all`
+(or `github`), it names at least one `--repo`, and its actions map to GitHub
+permissions (for example `contents:write`). A `litellm`-only lease without
+repositories returns 403 from `/v1/token/github`, which is why the stack
+launchers add the repository and write actions automatically.
+
+**Per-repo leases.** `opencode-docker` ensures one lease per repo:
+
+- The session name is `${USER}-<owner>-<repo>`. Characters outside
+  `[A-Za-z0-9._-]` become `_`.
+- With no GitHub origin the session is `${USER}-model-only`. That lease has no
+  GitHub access and the launcher prints "GitHub access is off for this repo (no
+  GitHub origin)".
+- The token file is `~/.local/state/opencode/lease-token.<owner>__<repo>`, or
+  `lease-token.model-only`.
+- An existing lease is reused when all of these hold: it is active, it has the
+  same repo, service, actions and model, the token file is present, and more than
+  `LEASE_MIN_REMAINING_SECONDS` (default 900) remain.
+- Otherwise a new lease is approved and only the previous lease of the same
+  session is revoked. Sessions of other repos are not affected.
+- `run.sh` reads the token from `LEASE_TOKEN`, then the per-repo file, then the
+  old global `lease-token` file. No migration is needed.
+
+Settings: `OPENCODE_LEASE_SERVICE` (default `all`), `OPENCODE_LEASE_REPO`,
+`OPENCODE_LEASE_ACTIONS` (default
+`contents:write,pull_requests:write,issues:write`), and `OPENCODE_SESSION_ID` or
+`LEASE_SESSION_NAME` to override the session name. `--new-lease` on
+`online.sh up|lease|ensure` and on `llama.sh` forces a new lease.
+
+**Approval check.** When the App is configured, broker-admin (which has the
+`github_app_pem` secret) checks the App installation permissions for the repo
+before it approves. A write permission satisfies a read request.
+
+- Missing permissions give HTTP 422. The text names the repo, the missing
+  permissions and the fix: change the App permissions page, then accept the
+  request on the installation page. Or set `OPENCODE_LEASE_ACTIONS` to fewer
+  actions.
+- An App that is not installed on the repo also gives 422.
+- If GitHub is unreachable the check gives 502 and approval is refused.
+- If the App is not configured, the check is skipped.
+
+On the agent side, a token mint that fails with 422 or 404 returns a detail
+message in plain words.
+
 ### Session workspace
 
 In safe mode the agent does not work in your checkout. Each launch creates a
@@ -504,8 +618,13 @@ Layout, under `${XDG_STATE_HOME:-~/.local/state}/opencode/sessions/<id>/`
   shares the host object store through git alternates: the host
   `<git-common-dir>/objects` is mounted read-only at its real path.
 - `origin` is set to the host `remote.origin.url` when that URL is `https://`
-  (any user name or password removed), so `git fetch` goes through Squid and the
-  lease credential helper. Otherwise `origin` is removed.
+  (any user name or password removed), so `git fetch` and `git push` go through
+  Squid and the lease credential helper.
+- A GitHub SSH `origin` is converted to `https://github.com/OWNER/REPO.git` in
+  the clone only. The accepted forms are `git@github.com:OWNER/REPO(.git)` and
+  `ssh://git@github.com[:22]/OWNER/REPO(.git)`. The host remote is not changed.
+- Any other `origin` (another host, another SSH URL, or an unusual owner or
+  repo name) is removed from the clone.
 - **Uncommitted changes are not carried into the session.** The clone starts at
   the commit `HEAD` points to. `run.sh` prints a warning when the working tree
   is dirty.
@@ -610,6 +729,7 @@ key to the model you approved.
 
 ```bash
 cd ~/dev/dot-agents/docker/opencode
+make online-ensure         # check health read-only; start only if not healthy
 make online-up             # start Squid/broker/LiteLLM/Postgres + deepseek lease
 make online-status
 make online-logs
@@ -663,9 +783,15 @@ works without a separate secrets setup; LiteLLM refuses an empty master key by
 design. Existing files are never overwritten. Run `scripts/opencode-secrets.sh`
 if you keep secrets in SOPS/KeePassXC.
 
+`opencode-docker --stack-local` runs `make llama-ensure` for you and sets
+`OPENCODE_MODEL=litellm/qwen-local`. It checks health first and starts the
+profile only when it is not healthy. `make llama-up` still works by hand.
+`./stack/llama.sh up --new-lease` forces a new lease.
+
 Useful lifecycle commands:
 
 ```bash
+make llama-ensure      # start only if not healthy; reuse a valid lease
 make llama-status      # container, health, context and GPU memory
 make llama-logs        # follow llama.cpp logs
 make llama-lease       # approve another qwen-local lease

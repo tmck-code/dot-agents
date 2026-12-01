@@ -42,9 +42,9 @@ PUBLISH_BUILD_ARGS = \
 
 .PHONY: build run shell test test-legacy test-hardening test-egress test-stack \
 	test-broker test-guardrails test-worktree test-unsafe test-no-secrets \
-	test-stack-secrets test-secrets-routing test-rootless-check test-review \
-	test-docker-args test-lease-grant test-opencode-log \
-	test-online-config test-llama-config test-llama llama-up llama-lease llama-status llama-logs llama-down \
+	test-stack-secrets test-secrets-routing test-rootless-check test-review test-rootless-uid test-origin-url \
+	test-docker-args test-lease-grant test-opencode-log test-lease-ensure test-launcher online-ensure llama-ensure \
+	test-online-config test-llama-config test-github-app test-llama llama-up llama-lease llama-status llama-logs llama-down \
 	online-up online-lease online-status online-logs online-down \
 	excalidraw-up excalidraw-down test-excalidraw test-all build-multi clean help
 
@@ -123,6 +123,14 @@ test-secrets-routing:
 test-rootless-check:
 	IMAGE=$(IMAGE) ./test/rootless-check.sh
 
+## test-rootless-uid: rootless uid defaults and override order
+test-rootless-uid:
+	./test/rootless-uid.sh
+
+## test-origin-url: GitHub SSH origin to HTTPS conversion for the session clone (no stack)
+test-origin-url:
+	./test/origin-url.sh
+
 ## test-review: run.sh review lists changes without running session-clone config
 test-review:
 	./test/review.sh
@@ -147,6 +155,18 @@ test-online-config:
 test-llama-config:
 	./test/llama-config.sh
 
+## test-github-app: on-demand App setup detection, skip mode and forced run
+test-github-app:
+	./test/github-app-ensure.sh
+
+## test-lease-ensure: stubbed lease reuse/rotation/permission-error checks (no stack)
+test-lease-ensure:
+	./test/lease-ensure.sh
+
+## test-launcher: stubbed opencode-docker DOCKER_HOST and ensure checks (no stack)
+test-launcher:
+	./test/launcher-ensure.sh
+
 ## test-llama: opt-in real-model smoke test (needs LLAMA_MODEL_PATH)
 test-llama:
 	LLAMA_MODEL_PATH="$(LLAMA_MODEL_PATH)" LLAMA_GPU="$(LLAMA_GPU)" \
@@ -156,6 +176,11 @@ test-llama:
 online-up:
 	OPENCODE_MODEL="$(OPENCODE_MODEL)" OPENCODE_MODEL_TTL="$(OPENCODE_MODEL_TTL)" \
 		./stack/online.sh up
+
+## online-ensure: start the stack only if needed; reuse or approve this repo's lease
+online-ensure:
+	OPENCODE_MODEL="$(OPENCODE_MODEL)" OPENCODE_MODEL_TTL="$(OPENCODE_MODEL_TTL)" \
+		./stack/online.sh ensure
 
 ## online-lease: approve another lease for the online model
 online-lease:
@@ -177,6 +202,10 @@ online-down:
 ## llama-up: resolve qwen3.5, start the llama profile and approve a lease
 llama-up:
 	./stack/llama.sh up
+
+## llama-ensure: start the llama profile only if needed; reuse or approve a lease
+llama-ensure:
+	./stack/llama.sh ensure
 
 ## llama-lease: approve another lease for qwen-local
 llama-lease:
@@ -208,8 +237,8 @@ test-excalidraw:
 
 ## test-all: every suite that does not need a running production lease
 test-all: test-legacy test-hardening test-broker test-guardrails test-worktree test-unsafe test-no-secrets \
-	test-stack-secrets test-secrets-routing test-rootless-check test-review test-docker-args \
-	test-lease-grant test-opencode-log test-online-config test-llama-config
+	test-stack-secrets test-secrets-routing test-rootless-check test-rootless-uid test-review test-docker-args \
+	test-lease-grant test-opencode-log test-online-config test-llama-config test-github-app test-origin-url test-lease-ensure test-launcher
 
 # usage: make build-multi PUSH_IMAGE=registry.example.com/you/opencode-dev:2.1.4
 ## build-multi: build amd64+arm64 with SBOM/provenance and push (UID/GID 60917:60917)
