@@ -68,26 +68,66 @@ function ensure_real_dir() {
   esac
 }
 
-# Replace a directory that an older deploy created in
-# $CLAUDE_CONFIG_DIR/skills (a real directory holding file-level symlinks into
-# this repo) with a single link to the shared copy in $AGENTS_DIR. Anything we
-# do not own is left alone.
-function replace_managed_skill_dir() {
-  local dest=$1 entry target
-  [[ -d "$dest" && ! -L "$dest" ]] || return 0
+# True when every entry under PATH is either a symlink into this repo or an
+# ignorable cache; used to tell a deploy-owned link farm from real user data.
+function path_is_managed() {
+  local path=$1 entry rel target
   while IFS= read -r -d '' entry; do
+    rel="${entry#"$path"/}"
+    skip_path "$rel" && continue
     if [[ -L "$entry" ]]; then
-      # Every symlink in the old link farm points into this repo.
-      target=$(readlink "$entry") || return 0
+      target=$(readlink "$entry") || return 1
       case "$target" in
         "$REPO_ROOT"/home/*) ;;
-        *) return 0 ;;
+        *) return 1 ;;
       esac
     elif [[ ! -d "$entry" ]]; then
-      # A real file (or socket, etc.) means this is not our link farm.
-      return 0
+      return 1
+    else
+      path_is_managed "$entry" || return 1
     fi
-  done < <(find "$dest" -mindepth 1 -print0 2>/dev/null)
+  done < <(find "$path" -mindepth 1 -print0 2>/dev/null)
+  return 0
+}
+
+# Move real files and directories out of an old link farm into the shared skill
+# copy, so generated state (for example agent-graph's sessions/) survives the
+# switch from a real directory to a symlink. Returns non-zero on a collision.
+function move_unmanaged_into() {
+  local dest=$1 shared=$2 entry name target
+  while IFS= read -r -d '' entry; do
+    name=$(basename "$entry")
+    skip_path "$name" && continue
+    if [[ -L "$entry" ]]; then
+      target=$(readlink "$entry") || return 1
+      case "$target" in
+        "$REPO_ROOT"/home/*) continue ;;
+        *) return 1 ;;
+      esac
+    elif [[ -d "$entry" ]] && path_is_managed "$entry"; then
+      continue
+    fi
+    if [[ -e "$shared/$name" ]]; then
+      echo "-- cannot migrate $dest: $shared/$name already exists" >&2
+      return 1
+    fi
+    echo "-- moving $entry -> $shared/$name"
+    mv -- "$entry" "$shared/$name"
+  done < <(find "$dest" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+  return 0
+}
+
+# Replace a directory that an older deploy created in
+# $CLAUDE_CONFIG_DIR/skills (a real directory holding file-level symlinks into
+# this repo) with a single link to the shared copy in $AGENTS_DIR. Real files
+# are moved into the shared copy first; anything that cannot be moved safely is
+# left alone.
+function replace_managed_skill_dir() {
+  local dest=$1 shared=$2
+  [[ -d "$dest" && ! -L "$dest" ]] || return 0
+  if ! path_is_managed "$dest"; then
+    move_unmanaged_into "$dest" "$shared" || return 0
+  fi
   echo "-- migrating $dest to a shared-skill link"
   rm -rf -- "$dest"
 }
@@ -110,7 +150,7 @@ function link_shared_skills() {
     [[ "$name" == .* ]] && continue
     dest="$dest_root/$name"
     if [[ -d "$dest" && ! -L "$dest" ]]; then
-      replace_managed_skill_dir "$dest"
+      replace_managed_skill_dir "$dest" "$src"
     fi
     if [[ -e "$dest" && ! -L "$dest" ]]; then
       echo "-- keeping $dest (not managed by this repo)"
@@ -155,6 +195,20 @@ function install_homedir() {
     # would otherwise report "are the same file".
     if [[ -e "$dest" && "$dest" -ef "$src" ]]; then
       continue
+    fi
+    # ~/.agents is shared with other skill installers. The repo wins for names
+    # it deploys, but say so when replacing something we did not create.
+    if [[ "$dest" == "$AGENTS_DIR"/* ]]; then
+      if [[ -e "$dest" && ! -L "$dest" ]]; then
+        echo "-- replacing $dest (not created by this repo)"
+      elif [[ -L "$dest" ]]; then
+        local existing
+        existing=$(readlink "$dest")
+        case "$existing" in
+          "$REPO_ROOT"/home/*) ;;
+          *) echo "-- replacing $dest (previously linked to $existing)" ;;
+        esac
+      fi
     fi
     ln -svfn "$src" "$dest"
   done < <(find "$root" -type f -print0)
