@@ -19,6 +19,11 @@ networks:
     ipam:
       config:
         - subnet: "${OPENCODE_EGRESS_SUBNET:-172.31.250.0/24}"
+  # Private link between broker and broker-admin (approval-time GitHub
+  # permission check). The agent is not attached.
+  opencode-broker-link:
+    name: opencode-broker-link
+    internal: true
   # Model-key state only. The agent is not attached, so it cannot reach the
   # LiteLLM database directly.
   opencode-data:
@@ -351,6 +356,7 @@ services:
     container_name: opencode-broker
     networks:
       - opencode-agent
+      - opencode-broker-link
     secrets:
       - source: github_app_pem
         target: github-app.pem
@@ -400,9 +406,9 @@ services:
       - --port
       - "8081"
       - --no-access-log
+    # No App key here: the permission check at approval is delegated to the
+    # broker over opencode-broker-link (only broker and broker-admin attach).
     secrets:
-      - source: github_app_pem
-        target: github-app.pem
       - litellm_keygen_key
       - broker_admin_token
     pids_limit: ${BROKER_ADMIN_PIDS_LIMIT:-128}
@@ -411,14 +417,18 @@ services:
     environment:
       <<: *broker-env
       BROKER_ADMIN_TOKEN_FILE: /run/secrets/broker_admin_token
+      BROKER_INTERNAL_URL: http://broker:8080
     networks:
       - opencode-egress
+      - opencode-broker-link
     ports:
       - 127.0.0.1:8081:8081
     depends_on:
       broker-state-init:
         condition: service_completed_successfully
       litellm:
+        condition: service_healthy
+      broker:
         condition: service_healthy
     healthcheck:
       test:

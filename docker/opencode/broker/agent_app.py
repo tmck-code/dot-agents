@@ -7,16 +7,24 @@ lease is missing, malformed, expired or revoked.
 
 from __future__ import annotations
 
+import hmac
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field
 
-from . import github, litellm
+from . import github, internal, litellm
 from .settings import Settings
 from .store import Store, is_expired, parse_iso, utcnow
 
 LEASE_PREFIX = "lst_"
+
+
+class PermissionCheck(BaseModel):
+    resources: list[str] = Field(default_factory=list)
+    actions: list[str] = Field(default_factory=list)
 
 
 def _litellm_base_url(settings: Settings) -> str:
@@ -192,6 +200,72 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         store.set_litellm_key(lease["lease_id"], key)
         store.event(lease["lease_id"], "litellm.key", "ok")
         return {"key": key, "base_url": _litellm_base_url(settings)}
+
+    def _app_configured() -> bool:
+        if not settings.github_app_id:
+            return False
+        try:
+            return bool(
+                Path(settings.github_private_key_file).read_text(encoding="utf-8").strip()
+            )
+        except OSError:
+            return False
+
+    def require_internal(x_internal_key: str | None = Header(default=None)) -> None:
+        expected = internal.internal_key(settings)
+        if not expected:
+            raise HTTPException(status_code=503, detail="internal key is not configured")
+        if not x_internal_key or not hmac.compare_digest(
+            x_internal_key.encode(), expected.encode()
+        ):
+            store.event(None, "internal.auth", "deny", {})
+            raise HTTPException(status_code=401, detail="invalid internal key")
+
+    @app.post("/v1/internal/github/check", dependencies=[Depends(require_internal)])
+    def check_github(body: PermissionCheck) -> dict[str, Any]:
+        """Check App installation permissions for the admin service.
+
+        Returns the first failing repository, or ``{"status": "ok"}``.
+        """
+        wanted = github.wanted_permissions(body.actions)
+        if not wanted or not _app_configured():
+            return {"status": "unconfigured" if wanted else "ok"}
+        for resource in body.resources:
+            if "/" not in resource:
+                raise HTTPException(status_code=422, detail="resources must be owner/repo")
+            owner, repo = resource.split("/", 1)
+            name = f"{owner}/{repo}"
+            try:
+                app = github.GitHubApp.from_file(
+                    settings.github_app_id, settings.github_private_key_file
+                )
+                installation = github.get_installation(
+                    app,
+                    owner,
+                    repo,
+                    api_url=settings.github_api_url,
+                    timeout=settings.request_timeout_seconds,
+                    installation_id=settings.github_installation_id,
+                )
+            except github.GitHubError as exc:
+                if exc.upstream == 404:
+                    return {"status": "not_installed", "repo": name}
+                store.event(None, "github.check", "error", {"reason": str(exc)})
+                kind = "key_invalid" if exc.status == 503 else "unreachable"
+                return {"status": kind, "repo": name, "reason": str(exc)}
+            missing = github.missing_permissions(
+                wanted, installation.get("permissions") or {}
+            )
+            if missing:
+                return {
+                    "status": "missing",
+                    "repo": name,
+                    "missing": [
+                        {"permission": perm, "required": need, "have": have}
+                        for perm, need, have in missing
+                    ],
+                }
+        return {"status": "ok"}
 
     @app.get("/v1/token/{service}")
     def service_token(

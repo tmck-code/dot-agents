@@ -38,6 +38,8 @@ class Settings:
     default_grant_ttl_seconds: int = 900
     request_timeout_seconds: float = 15.0
     public_url: str = "http://broker:8080"
+    # Where broker-admin reaches the agent broker (internal link network).
+    broker_internal_url: str = "http://broker:8080"
     extra: dict[str, str] = field(default_factory=dict)
 
     @classmethod
@@ -82,4 +84,7 @@ class Settings:
                 os.getenv("BROKER_REQUEST_TIMEOUT_SECONDS", cls.request_timeout_seconds)
             ),
             public_url=os.getenv("BROKER_PUBLIC_URL", cls.public_url).rstrip("/"),
+            broker_internal_url=os.getenv(
+                "BROKER_INTERNAL_URL", cls.broker_internal_url
+            ).rstrip("/"),
         )

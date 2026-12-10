@@ -42,7 +42,14 @@ class GitHubApp:
     def sign(self, now: int | None = None) -> str:
         now = now or int(time.time())
         payload = {"iat": now - 60, "exp": now + 540, "iss": self.app_id}
-        return jwt.encode(payload, self.private_key_pem, algorithm="RS256")
+        try:
+            return jwt.encode(payload, self.private_key_pem, algorithm="RS256")
+        except (ValueError, TypeError, jwt.PyJWTError) as exc:
+            raise GitHubError(
+                "GitHub App private key is not a valid RSA PEM key "
+                "(check stack/secrets/github-app.pem)",
+                503,
+            ) from exc
 
 
 def repo_permissions(actions: list[str]) -> dict[str, str]:
@@ -59,6 +66,17 @@ def repo_permissions(actions: list[str]) -> dict[str, str]:
 
 
 LEVELS = {"read": 1, "write": 2, "admin": 3}
+
+
+def wanted_permissions(actions: list[str]) -> dict[str, str]:
+    """Return the ``name:level`` actions that map to GitHub permissions."""
+    return {
+        name: level
+        for name, level in (
+            action.split(":", 1) for action in actions if ":" in action
+        )
+        if level in LEVELS
+    }
 
 
 def missing_permissions(

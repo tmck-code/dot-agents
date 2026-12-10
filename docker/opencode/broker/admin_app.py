@@ -9,13 +9,12 @@ from __future__ import annotations
 import hmac
 import re
 from datetime import timedelta
-from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from . import github, litellm
+from . import github, internal, litellm
 from .settings import Settings
 from .store import Store, is_active, parse_iso, utcnow
 
@@ -94,81 +93,71 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
-    def _app_configured() -> bool:
-        if not settings.github_app_id:
-            return False
-        try:
-            return bool(
-                Path(settings.github_private_key_file).read_text(encoding="utf-8").strip()
-            )
-        except OSError:
-            return False
-
     def _check_github_permissions(body: LeaseRequest) -> None:
-        wanted = {
-            name: level
-            for name, level in (
-                action.split(":", 1) for action in body.actions if ":" in action
-            )
-            if level in github.LEVELS
-        }
-        if not wanted or not _app_configured():
+        """Ask the agent broker (the only App key holder) to check permissions."""
+        if not github.wanted_permissions(body.actions):
             return
-        for resource in body.resources:
-            owner, repo = resource.split("/", 1)
-            name = f"{owner}/{repo}"
-            try:
-                app = github.GitHubApp.from_file(
-                    settings.github_app_id, settings.github_private_key_file
-                )
-                installation = github.get_installation(
-                    app,
-                    owner,
-                    repo,
-                    api_url=settings.github_api_url,
-                    timeout=settings.request_timeout_seconds,
-                    installation_id=settings.github_installation_id,
-                )
-            except github.GitHubError as exc:
-                if exc.upstream == 404:
-                    raise HTTPException(
-                        status_code=422,
-                        detail=(
-                            f"GitHub App is not installed on {name}. Install it on "
-                            "that repository (App installation page), or set "
-                            "OPENCODE_LEASE_ACTIONS= (empty) / use a model-only lease."
-                        ),
-                    ) from exc
-                store.event(None, "github.check", "error", {"reason": str(exc)})
-                raise HTTPException(
-                    status_code=502,
-                    detail=(
-                        f"Could not check GitHub App permissions for {name}: {exc}. "
-                        "Approval refused; retry when GitHub is reachable."
-                    ),
-                ) from exc
-            missing = github.missing_permissions(
-                wanted, installation.get("permissions") or {}
+        try:
+            result = internal.check_permissions(settings, body.resources, body.actions)
+        except internal.BrokerUnreachable as exc:
+            store.event(None, "github.check", "error", {"reason": str(exc)})
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    f"Could not reach the agent broker to check GitHub App "
+                    f"permissions: {exc}. Approval refused; check that the "
+                    "broker service is running and healthy."
+                ),
+            ) from exc
+        status = result.get("status")
+        name = result.get("repo", "")
+        if status in {"ok", "unconfigured"}:
+            return
+        if status == "not_installed":
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"GitHub App is not installed on {name}. Install it on "
+                    "that repository (App installation page), or set "
+                    "OPENCODE_LEASE_ACTIONS= (empty) / use a model-only lease."
+                ),
             )
-            if missing:
-                parts = ", ".join(
-                    f"{perm}:{need} (installation has "
-                    + ("none" if have == "none" else have)
-                    + ")"
-                    for perm, need, have in missing
-                )
-                raise HTTPException(
-                    status_code=422,
-                    detail=(
-                        f"GitHub App is not granted the requested permission(s) on "
-                        f"{name}: {parts}. Fix: open the GitHub App permissions page "
-                        "and add them, then accept the new permissions on the "
-                        "installation page (Settings > Applications > the App > "
-                        "Review request). Or request fewer actions with "
-                        "OPENCODE_LEASE_ACTIONS (for example "
-                        "OPENCODE_LEASE_ACTIONS=contents:write,pull_requests:write)."
-                    ),
-                )
+        if status == "missing":
+            parts = ", ".join(
+                f"{item['permission']}:{item['required']} (installation has "
+                + ("none" if item["have"] == "none" else item["have"])
+                + ")"
+                for item in result.get("missing", [])
+            )
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"GitHub App is not granted the requested permission(s) on "
+                    f"{name}: {parts}. Fix: open the GitHub App permissions page "
+                    "and add them, then accept the new permissions on the "
+                    "installation page (Settings > Applications > the App > "
+                    "Review request). Or request fewer actions with "
+                    "OPENCODE_LEASE_ACTIONS (for example "
+                    "OPENCODE_LEASE_ACTIONS=contents:write,pull_requests:write)."
+                ),
+            )
+        reason = result.get("reason", "unknown error")
+        if status == "key_invalid":
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    f"GitHub App private key is unusable: {reason}. "
+                    "Approval refused; fix the key and restart the broker."
+                ),
+            )
+        store.event(None, "github.check", "error", {"reason": reason})
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"Could not check GitHub App permissions for {name}: {reason}. "
+                "Approval refused; retry when GitHub is reachable."
+            ),
+        )
 
     @app.post("/v1/leases", dependencies=[Depends(require_admin)])
     def create_lease(body: LeaseRequest) -> dict[str, Any]:

@@ -109,7 +109,9 @@ cat > "$tmp/bin/docker" <<'FAKE'
 echo "$*" >> "$FAKE_DOCKER_LOG"
 case "$*" in
   "network inspect"*) exit "${FAKE_NET_RC:-0}" ;;
-  *"config --services"*) printf 'broker\nsquid\n' ;;
+  *"config --services"*) printf 'broker\nsquid\ninit\n' ;;
+  *"config --format json"*)
+    echo '{"services":{"broker":{"depends_on":{"init":{"condition":"service_completed_successfully"},"squid":{"condition":"service_healthy"}}},"squid":{},"init":{}}}' ;;
   *" ps "*) printf '%s\n' "$FAKE_PS" ;;
   *" up "*) echo UP-CALLED >> "$FAKE_DOCKER_LOG" ;;
 esac
@@ -120,13 +122,18 @@ export FAKE_DOCKER_LOG="$tmp/dlog"; : > "$FAKE_DOCKER_LOG"
 . stack/lib/stack-health.sh
 (
   PATH="$tmp/bin:$PATH"
-  export FAKE_PS='[{"Service":"broker","State":"running","Health":"healthy"},{"Service":"squid","State":"running","Health":""}]'
-  stack_is_healthy docker compose || fail "healthy stack reported unhealthy"
-  export FAKE_PS='[{"Service":"broker","State":"running","Health":"unhealthy"},{"Service":"squid","State":"running"}]'
+  INIT_OK='{"Service":"init","State":"exited","ExitCode":0}'
+  export FAKE_PS='[{"Service":"broker","State":"running","Health":"healthy"},{"Service":"squid","State":"running","Health":""},'"$INIT_OK"']'
+  stack_is_healthy docker compose || fail "healthy stack (one-shot exited 0) reported unhealthy"
+  export FAKE_PS='[{"Service":"broker","State":"running","Health":"unhealthy"},{"Service":"squid","State":"running"},'"$INIT_OK"']'
   ! stack_is_healthy docker compose || fail "unhealthy stack reported healthy"
-  export FAKE_PS='[{"Service":"squid","State":"running"}]'
+  export FAKE_PS='[{"Service":"squid","State":"running"},'"$INIT_OK"']'
   ! stack_is_healthy docker compose || fail "partial stack reported healthy"
-  FAKE_NET_RC=1 FAKE_PS='[{"Service":"broker","State":"running"},{"Service":"squid","State":"running"}]'
+  export FAKE_PS='[{"Service":"broker","State":"running"},{"Service":"squid","State":"running"},{"Service":"init","State":"exited","ExitCode":1}]'
+  ! stack_is_healthy docker compose || fail "failed one-shot reported healthy"
+  export FAKE_PS='[{"Service":"broker","State":"exited","ExitCode":0},{"Service":"squid","State":"running"},'"$INIT_OK"']'
+  ! stack_is_healthy docker compose || fail "exited long-running service reported healthy"
+  FAKE_NET_RC=1 FAKE_PS='[{"Service":"broker","State":"running"},{"Service":"squid","State":"running"},'"$INIT_OK"']'
   export FAKE_NET_RC=1
   ! stack_is_healthy docker compose || fail "missing network reported healthy"
 )

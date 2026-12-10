@@ -383,7 +383,8 @@ make build OPENCODE_VERSION=2.1.5 PYTHON_VERSION=3.12
 ### Topology
 
 ```
-host ── 127.0.0.1:8081 ── broker-admin (no internal network)
+host ── 127.0.0.1:8081 ── broker-admin (no agent network;
+                              │   opencode-broker-link to broker only)
                               │   shared SQLite state
 host ── docker compose ── broker (opencode-agent only)
                               │
@@ -580,9 +581,14 @@ Settings: `OPENCODE_LEASE_SERVICE` (default `all`), `OPENCODE_LEASE_REPO`,
 `LEASE_SESSION_NAME` to override the session name. `--new-lease` on
 `online.sh up|lease|ensure` and on `llama.sh` forces a new lease.
 
-**Approval check.** When the App is configured, broker-admin (which has the
-`github_app_pem` secret) checks the App installation permissions for the repo
-before it approves. A write permission satisfies a read request.
+**Approval check.** When the App is configured, the check of the App
+installation permissions for the repo runs before approval. A write permission
+satisfies a read request. broker-admin does not hold the App key. It asks the
+agent broker (the only holder of the key and the only GitHub caller) over
+`POST /v1/internal/github/check` on the private `opencode-broker-link` network
+(`BROKER_INTERNAL_URL`, default `http://broker:8080`). The call carries
+`X-Internal-Key`, an HMAC derived from `litellm-keygen.key`, which only broker
+and broker-admin hold. A lease token or the admin token is rejected with 401.
 
 - Missing permissions give HTTP 422. The text names the repo, the missing
   permissions and the fix: change the App permissions page, then accept the
@@ -590,6 +596,8 @@ before it approves. A write permission satisfies a read request.
   actions.
 - An App that is not installed on the repo also gives 422.
 - If GitHub is unreachable the check gives 502 and approval is refused.
+- If the agent broker cannot be reached, or the App key is not a valid PEM key,
+  approval is refused with 502 and a message that says which.
 - If the App is not configured, the check is skipped.
 
 On the agent side, a token mint that fails with 422 or 404 returns a detail

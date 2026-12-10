@@ -8,7 +8,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from broker import github, litellm
+import httpx
+
+from broker import github, internal, litellm
 from broker.admin_app import create_app as create_admin_app
 from broker.agent_app import create_app as create_agent_app
 from broker.settings import Settings
@@ -34,10 +36,20 @@ def settings(tmp_path):
     )
 
 
+def _route_to_agent(monkeypatch, agent: TestClient) -> None:
+    """Send admin-to-broker internal calls to the in-process agent app."""
+
+    def post(url, json=None, headers=None, timeout=None):
+        return agent.post(url.removeprefix("http://broker:8080"), json=json, headers=headers)
+
+    monkeypatch.setattr(internal.httpx, "post", post)
+
+
 @pytest.fixture()
-def clients(settings):
+def clients(settings, monkeypatch):
     admin = TestClient(create_admin_app(settings))
     agent = TestClient(create_agent_app(settings))
+    _route_to_agent(monkeypatch, agent)
     return admin, agent, Store(settings.db_path)
 
 
@@ -486,7 +498,14 @@ def test_approval_refused_for_missing_permission(clients, monkeypatch):
     assert "owner/repo" in detail
     assert "issues:write (installation has none)" in detail
     assert "OPENCODE_LEASE_ACTIONS" in detail
-    assert store.list_leases() == [] if hasattr(store, "list_leases") else True
+    assert store.list_active() == []
+
+
+def test_approval_passes_creates_exactly_one_lease(clients, monkeypatch):
+    admin, _, store = clients
+    _stub_installation(monkeypatch, {"contents": "write", "issues": "write"})
+    assert _post(admin).status_code == 200
+    assert len(store.list_active()) == 1
 
 
 def test_approval_refused_for_insufficient_level(clients, monkeypatch):
@@ -527,11 +546,95 @@ def test_check_skipped_when_app_unconfigured(tmp_path, monkeypatch):
     unconfigured = Settings(
         db_path=str(tmp_path / "b.db"),
         admin_token=ADMIN_TOKEN,
+        litellm_keygen_key="keygen-key",
         litellm_models=("claude-sonnet",),
     )
     _stub_installation(monkeypatch, error=github.GitHubError("must not be called"))
     admin = TestClient(create_admin_app(unconfigured))
+    _route_to_agent(monkeypatch, TestClient(create_agent_app(unconfigured)))
     assert _post(admin).status_code == 200
+
+
+def test_approval_refused_when_agent_broker_unreachable(clients, monkeypatch):
+    admin, _, store = clients
+
+    def down(*args, **kwargs):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(internal.httpx, "post", down)
+    response = _post(admin)
+    assert response.status_code == 502
+    assert "Could not reach the agent broker" in response.json()["detail"]
+    assert store.list_active() == []
+
+
+def test_approval_refused_when_agent_broker_rejects_key(clients, monkeypatch, settings):
+    _, _, store = clients
+    other =Settings(**{**settings.__dict__, "litellm_keygen_key": "different"})
+    admin = TestClient(create_admin_app(other))
+    response = _post(admin)
+    assert response.status_code == 502
+    assert "agent broker returned 401" in response.json()["detail"]
+    assert store.list_active() == []
+
+
+@pytest.mark.real_check
+def test_malformed_pem_gives_clear_error_not_500(tmp_path, monkeypatch):
+    pem = tmp_path / "bad.pem"
+    pem.write_text("-----BEGIN " + "PRIVATE KEY-----\nnot a key\n-----END " + "PRIVATE KEY-----\n")
+    bad = Settings(
+        db_path=str(tmp_path / "b.db"),
+        admin_token=ADMIN_TOKEN,
+        github_app_id="1234",
+        github_installation_id="99",
+        github_private_key_file=str(pem),
+        litellm_keygen_key="keygen-key",
+        litellm_models=("claude-sonnet",),
+    )
+    admin = TestClient(create_admin_app(bad))
+    _route_to_agent(monkeypatch, TestClient(create_agent_app(bad)))
+    response = _post(admin)
+    assert response.status_code == 502
+    assert "private key is unusable" in response.json()["detail"]
+    assert "valid RSA PEM key" in response.json()["detail"]
+
+
+# --- internal check endpoint authentication ------------------------------
+
+
+def _check(agent, headers=None):
+    return agent.post(
+        "/v1/internal/github/check",
+        json={"resources": ["owner/repo"], "actions": ["contents:read"]},
+        headers=headers or {},
+    )
+
+
+def test_internal_check_rejects_missing_credential(clients):
+    _, agent, _ = clients
+    assert _check(agent).status_code == 401
+
+
+def test_internal_check_rejects_lease_token(clients):
+    admin, agent, _ = clients
+    lease = _create(admin)
+    response = _check(agent, _auth(lease["lease_token"]))
+    assert response.status_code == 401
+    response = _check(agent, {**_auth(lease["lease_token"]), "X-Internal-Key": lease["lease_token"]})
+    assert response.status_code == 401
+
+
+def test_internal_check_rejects_raw_keygen_key_and_admin_token(clients):
+    _, agent, _ = clients
+    assert _check(agent, {"X-Internal-Key": "keygen-key"}).status_code == 401
+    assert _check(agent, {"X-Internal-Key": ADMIN_TOKEN}).status_code == 401
+
+
+def test_internal_check_accepts_derived_key(clients, settings):
+    _, agent, _ = clients
+    response = _check(agent, {"X-Internal-Key": internal.internal_key(settings)})
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
 
 
 def test_mint_422_gives_clear_message(clients, monkeypatch):

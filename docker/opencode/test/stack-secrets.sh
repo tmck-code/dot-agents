@@ -49,9 +49,15 @@ jq -e '[.services[].environment // {} | keys[]
                  or . == "LITELLM_DATABASE_URL")] | length == 0' \
   >/dev/null <<<"$rendered" || fail "a secret-bearing variable is set in an environment"
 
-# Broker: only opencode-agent, and GitHub traffic goes through Squid.
-jq -e '.services.broker.networks | keys == ["opencode-agent"]' >/dev/null <<<"$rendered" \
-  || fail "broker networks must be exactly [opencode-agent]"
+# Broker: opencode-agent plus the private broker link, and GitHub traffic goes
+# through Squid. The link is internal and only broker and broker-admin use it.
+jq -e '.services.broker.networks | keys == ["opencode-agent","opencode-broker-link"]' >/dev/null <<<"$rendered" \
+  || fail "broker networks must be exactly [opencode-agent, opencode-broker-link]"
+jq -e '.networks["opencode-broker-link"].internal == true
+       and ([.services | to_entries[]
+             | select(.value.networks // {} | has("opencode-broker-link")) | .key]
+            | sort == ["broker","broker-admin"])' \
+  >/dev/null <<<"$rendered" || fail "opencode-broker-link must be internal and shared by broker and broker-admin only"
 jq -e '.services.broker.environment.HTTPS_PROXY == "http://squid:3128"
        and (.services.broker.environment.NO_PROXY | split(",") | index("litellm") != null)' \
   >/dev/null <<<"$rendered" || fail "broker must use Squid and bypass it for litellm"
