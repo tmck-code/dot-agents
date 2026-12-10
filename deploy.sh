@@ -149,6 +149,12 @@ function link_shared_skills() {
     name=$(basename "$src")
     [[ "$name" == .* ]] && continue
     dest="$dest_root/$name"
+    # DSH-only skills opt out of the Claude mirror, where a same-named command
+    # may already own the slash name.
+    if [[ -e "$src/.no-claude-mirror" ]]; then
+      [[ -L "$dest" ]] && rm -f -- "$dest"
+      continue
+    fi
     if [[ -d "$dest" && ! -L "$dest" ]]; then
       replace_managed_skill_dir "$dest" "$src"
     fi

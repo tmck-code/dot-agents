@@ -36,7 +36,9 @@ genuinely OS- or machine-specific files belong in `home/linux/` or
 
 Skills are deployed once to `~/.agents/skills`, which DSH, dsh-tui and OpenCode
 v2 all read. Claude Code only reads `$CLAUDE_CONFIG_DIR/skills`, so each skill
-is also symlinked there.
+is also symlinked there. A skill with a `.no-claude-mirror` marker stays out of
+the Claude tree; use it for DSH-only skills whose slash name would collide with
+a Claude command.
 
 Local OpenCode secrets (`service.json`, `auth.json`) and `node_modules/` stay
 out of the repo; they are listed in `.gitignore`.
