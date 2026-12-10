@@ -912,7 +912,8 @@ else
   add_git_config "safe.directory" "$WORK_DIR"
 fi
 
-# Claude-compatible skills live in ~/.claude and, for OpenCode, ~/.agents.
+# Skills are deployed to ~/.agents (read by OpenCode and DSH) and mirrored
+# into ~/.claude for Claude Code.
 # Config and plugins are read-only: a session may edit the repo, not its own
 # policy. State and cache go to dedicated volumes in safe mode.
 if (( unsafe )); then

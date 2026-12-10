@@ -8,23 +8,34 @@
 # Files are symlinked (not copied), so edits in this repo take effect
 # immediately. Layout mirrors the destination tree:
 #   home/<os>/.claude/<path>             ->  $CLAUDE_CONFIG_DIR/<path>
+#   home/<os>/.agents/<path>             ->  $AGENTS_DIR/<path>
 #   home/<os>/.config/opencode/<path>    ->  $HOME/.config/opencode/<path>
+#
+# Skills live under home/general/.agents/skills and are deployed to
+# $AGENTS_DIR/skills (default ~/.agents/skills), which DSH and OpenCode read
+# natively. Claude Code only reads $CLAUDE_CONFIG_DIR/skills, so each skill is
+# also linked there.
 #
 # Shared config lives in home/general; only genuinely OS-specific files live in
 # home/linux or home/osx. Caches and scratch dirs are never installed, and stale
-# symlinks that point into this repo are pruned after each install.
+# symlinks that point into this repo or $AGENTS_DIR are pruned after each install.
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR%/}"
+# Shared agent config root. Must be absolute; OpenCode hardcodes ~/.agents.
+AGENTS_DIR="${AGENTS_DIR:-$HOME/.agents}"
+AGENTS_DIR="${AGENTS_DIR%/}"
 
 # Map a repo-relative path (under home/<os>/) to its install destination.
 function dest_for() {
   case "$1" in
     .claude )    echo "$CLAUDE_CONFIG_DIR" ;;
     .claude/* )  echo "${CLAUDE_CONFIG_DIR}/${1#.claude/}" ;;
+    .agents )    echo "$AGENTS_DIR" ;;
+    .agents/* )  echo "${AGENTS_DIR}/${1#.agents/}" ;;
     * )          echo "$HOME/$1" ;;
   esac
 }
@@ -57,6 +68,58 @@ function ensure_real_dir() {
   esac
 }
 
+# Replace a directory that an older deploy created in
+# $CLAUDE_CONFIG_DIR/skills (a real directory holding file-level symlinks into
+# this repo) with a single link to the shared copy in $AGENTS_DIR. Anything we
+# do not own is left alone.
+function replace_managed_skill_dir() {
+  local dest=$1 entry target
+  [[ -d "$dest" && ! -L "$dest" ]] || return 0
+  while IFS= read -r -d '' entry; do
+    if [[ -L "$entry" ]]; then
+      # Every symlink in the old link farm points into this repo.
+      target=$(readlink "$entry") || return 0
+      case "$target" in
+        "$REPO_ROOT"/home/*) ;;
+        *) return 0 ;;
+      esac
+    elif [[ ! -d "$entry" ]]; then
+      # A real file (or socket, etc.) means this is not our link farm.
+      return 0
+    fi
+  done < <(find "$dest" -mindepth 1 -print0 2>/dev/null)
+  echo "-- migrating $dest to a shared-skill link"
+  rm -rf -- "$dest"
+}
+
+# Mirror every skill in $AGENTS_DIR/skills into $CLAUDE_CONFIG_DIR/skills for
+# Claude Code. DSH and OpenCode read the .agents copy directly.
+function link_shared_skills() {
+  local root="$AGENTS_DIR/skills"
+  local dest_root="$CLAUDE_CONFIG_DIR/skills"
+  [[ -d "$root" ]] || return 0
+  mkdir -p "$dest_root"
+  # A whole-directory link already achieves the mirror; do not link inside it.
+  if [[ -L "$dest_root" ]] \
+     && [[ "$(cd "$dest_root" && pwd -P)" == "$(cd "$root" && pwd -P)" ]]; then
+    return 0
+  fi
+  local src name dest
+  while IFS= read -r -d '' src; do
+    name=$(basename "$src")
+    [[ "$name" == .* ]] && continue
+    dest="$dest_root/$name"
+    if [[ -d "$dest" && ! -L "$dest" ]]; then
+      replace_managed_skill_dir "$dest"
+    fi
+    if [[ -e "$dest" && ! -L "$dest" ]]; then
+      echo "-- keeping $dest (not managed by this repo)"
+      continue
+    fi
+    ln -sfn "$src" "$dest"
+  done < <(find "$root" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+}
+
 function install_homedir() {
   local os=$1
   local root="$REPO_ROOT/home/$os"
@@ -66,6 +129,7 @@ function install_homedir() {
   for sub in agents commands hooks scripts skills; do
     ensure_real_dir "$CLAUDE_CONFIG_DIR/$sub"
   done
+  ensure_real_dir "$AGENTS_DIR/skills"
   ensure_real_dir "$HOME/.config/opencode"
 
   while IFS= read -r -d '' src; do
@@ -105,6 +169,7 @@ function prune_stale() {
   for sub in agents commands hooks scripts skills; do
     [[ -d "$CLAUDE_CONFIG_DIR/$sub" ]] && dirs+=("$CLAUDE_CONFIG_DIR/$sub")
   done
+  [[ -d "$AGENTS_DIR/skills" ]] && dirs+=("$AGENTS_DIR/skills")
   [[ -d "$HOME/.config/opencode" ]] && dirs+=("$HOME/.config/opencode")
 
   local dir link target
@@ -117,7 +182,7 @@ function prune_stale() {
   done | while IFS= read -r -d '' link; do
     target=$(readlink "$link") || continue
     case "$target" in
-      "$REPO_ROOT"/home/*)
+      "$REPO_ROOT"/home/*|"$AGENTS_DIR"/*)
         if [[ ! -e "$link" ]]; then
           echo "-- removing stale link $link"
           rm -f "$link"
@@ -131,6 +196,7 @@ case ${1:-} in
   linux|osx )
     install_homedir general
     install_homedir "$1"
+    link_shared_skills
     prune_stale
     git -C "$REPO_ROOT" config core.hooksPath .githooks
     ;;

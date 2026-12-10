@@ -12,7 +12,7 @@ Question: what would it take to run this Claude Code dotfiles tree on OpenCode a
 
 ## 0. Executive summary
 
-- **One path is free:** OpenCode V2 already discovers `~/.claude/skills` (and project `.claude/skills`) as a *global compatibility source*. Every `SKILL.md` in this repo loads without conversion, with the same `name`/`description`/`disable-model-invocation` semantics.
+- **One path is free:** OpenCode V2 already discovers `~/.agents/skills` (and project `.agents/skills`) as a *global compatibility source*, and this repo deploys skills there. Every `SKILL.md` loads without conversion, with the same `name`/`description`/`disable-model-invocation` semantics. Claude Code gets a symlink mirror under `~/.claude/skills`.
 - **Everything else needs a thin adapter.** V2 does **not** read `.claude/agents`, `.claude/commands`, `.claude/settings.json`, `.claude/hooks`, or `CLAUDE.md`. Source: `packages/core/src/config/plugin/compatibility.ts` only scans `skills/`; `config/plugin/agent.ts` and `config/plugin/command.ts` load only from discovered OpenCode config entries.
 - **Agents and commands are text formats that can be generated** from the existing Claude files. Do not symlink them: the frontmatter differs (`tools`, `effort`, bare `model: opus` are not valid OpenCode agent fields).
 - **Hooks are bridged, not ported.** Claude hooks are stdin-JSON/exit-code subprocesses. OpenCode hooks are in-process TypeScript plugin registrations (`ctx.tool.hook`, `ctx.session.hook`, `ctx.shell.hook`) plus an async event stream. A single bridge plugin, `home/general/.config/opencode/plugins/claude-hooks.ts`, synthesises Claude-shaped stdin payloads, spawns the existing Python hooks, and applies their decisions. The Python files stay the single source of truth for both harnesses.
@@ -42,7 +42,7 @@ Question: what would it take to run this Claude Code dotfiles tree on OpenCode a
 
 Precedence for config: global → ancestor direct → nearer direct → **all `.opencode` configs** → system. Settings merge; later wins. Source: <https://opencode.ai/v2/docs/config#locations>.
 
-Claude Code compatibility directories: only `~/.claude/skills`, `~/.claude/skills` per project, and `~/.agents/skills` are scanned. The compatibility plugin does not look at anything else under `.claude`. Source: <https://github.com/anomalyco/opencode/blob/dev/packages/core/src/config/plugin/compatibility.ts>, docs table at <https://opencode.ai/v2/docs/skills#discovery>.
+Claude Code compatibility directories: only `~/.claude/skills`, `.claude/skills` per project, and `~/.agents/skills` are scanned. The compatibility plugin does not look at anything else under `.claude`. This repo deploys skills to `~/.agents/skills` and mirrors them into `~/.claude/skills` for Claude Code. Source: <https://github.com/anomalyco/opencode/blob/dev/packages/core/src/config/plugin/compatibility.ts>, docs table at <https://opencode.ai/docs/skills/#discovery>.
 
 ### 1.2 Mapping every path in this repo
 
@@ -51,7 +51,7 @@ Claude Code compatibility directories: only `~/.claude/skills`, `~/.claude/skill
 | `home/general/.claude/CLAUDE.md` | `~/.config/opencode/AGENTS.md` | **Generated** (or `instructions` entry). Not read from `CLAUDE.md` |
 | `home/general/.claude/agents/*.md` | `~/.config/opencode/agents/*.md` | **Generated** with rewritten frontmatter (filename becomes ID) |
 | `home/general/.claude/commands/*.md` | `~/.config/opencode/commands/*.md` | **Generated**; body is identical, frontmatter trimmed |
-| `home/general/.claude/skills/**` | `~/.config/opencode/skills/**` | **Symlink or rely on `~/.claude/skills` compatibility** |
+| `home/general/.agents/skills/**` | `~/.agents/skills/**` | **Symlink**; OpenCode reads it natively, and `deploy.sh` mirrors each skill into `~/.claude/skills` |
 | `home/general/.claude/hooks/*.py` | `~/.config/opencode/plugins/*.ts` | **Rewritten** as one plugin (or a bridge plugin) |
 | `home/general/.claude/settings.json` (none) + `home/{linux,osx}/.claude/settings.json` | `~/.config/opencode/opencode.jsonc` + `~/.config/opencode/cli.json` | **Generated/merged** per OS |
 | `home/general/.claude/delegate-routing.json` | data file read by the ported nudge plugin | No native equivalent; keep as JSON, point plugin at it |
@@ -183,7 +183,7 @@ Real incompatibilities:
 
 **Yes — discovered, with identical layout and almost identical frontmatter.**
 
-- Global compatibility source: `~/.claude/skills`. Project: `.claude/skills` at every level up to the project root. Also `~/.agents/skills`, `.agents/skills`.
+- Global compatibility sources: `~/.claude/skills` and `~/.agents/skills`. Project: `.claude/skills` / `.agents/skills` at every level up to the project root. This repo uses `~/.agents/skills` as the source and mirrors it into `~/.claude/skills` for Claude Code.
 - Precedence (low→high): built-ins → `.claude/skills` → `.agents/skills` → `~/.config/opencode/skills` → project `.opencode/skills` → explicit `skills` config entries.
 - Form: `skills/<id>/SKILL.md`, or flat `skills/<id>.md`. ID is the **path-derived, case-sensitive** name; frontmatter `name` is only a display label.
 - Frontmatter: `name` (display), `description` (required to advertise), `metadata.opencode/autoinvoke: false` or `disable-model-invocation: true` (hide from the model list), `license`/`compatibility` accepted but not interpreted. `allowed-tools` is ignored.
@@ -194,7 +194,7 @@ Sources: <https://opencode.ai/v2/docs/skills>, <https://github.com/anomalyco/ope
 
 **Repo impact:** zero changes needed for content. Caveats:
 
-1. If you deploy to a non-default `CLAUDE_CONFIG_DIR` (e.g. `~/.claude.personal`), OpenCode will not see `~/.claude/skills`. Add `"skills": ["{env:CLAUDE_CONFIG_DIR}/skills"]` or symlink `~/.config/opencode/skills`.
+1. A non-default `CLAUDE_CONFIG_DIR` (e.g. `~/.claude.personal`) is fine for OpenCode because it reads `~/.agents/skills` directly; `deploy.sh` still mirrors into whatever `$CLAUDE_CONFIG_DIR` is active for Claude Code.
 2. `skill-overseer` relies on `settings.local.json` `skillOverrides` to mark skills disabled. OpenCode does not read that file, so the nudge hook's “currently DISABLED” logic will be wrong under OpenCode until the plugin is taught OpenCode's equivalent (disable via `permissions: [{action:"skill", resource:"<id>", effect:"deny"}]`).
 3. OpenCode already advertises every skill with a description. The “keep the skill set lean” design has no direct equivalent; use deny permissions or `opencode/autoinvoke: false`.
 
@@ -385,10 +385,10 @@ Source: <https://opencode.ai/v2/docs/mcp-servers>.
 
 **One canonical source, generated adapters, no duplicated bodies.**
 
-- **Canonical:** keep `home/general/.claude/{CLAUDE.md,agents,commands,skills}` exactly as today (Claude Code is the primary tool and its format is the richer one for this repo).
+- **Canonical:** `home/general/.agents/skills` for skills (the cross-agent root), and `home/general/.claude/{CLAUDE.md,agents,commands}` for Claude-specific files (Claude Code is the primary tool and its format is the richer one for this repo).
 - **OpenCode-native (hand-written):** `home/general/.config/opencode/{opencode.jsonc,cli.json,plugins/}` — things with no Claude equivalent.
 - **Generated (not checked in):** `home/general/.config/opencode/_generated/{AGENTS.md,agents/,commands/}` — rebuilt by `deploy.sh` from the `.claude` source.
-- **Symlinked:** skills (`~/.config/opencode/skills -> ~/.claude/skills`) or rely on OpenCode's `~/.claude/skills` compatibility.
+- **Symlinked:** skills are deployed to `~/.agents/skills` (read natively by OpenCode and DSH) and mirrored per-skill into `~/.claude/skills` for Claude Code.
 
 Why not symlink agents/commands directly: symlinks cannot change frontmatter, and OpenCode must not see `tools:`/`effort`/bare `model:`.
 
@@ -397,11 +397,12 @@ Why not symlink agents/commands directly: symlinks cannot change frontmatter, an
 ```text
 home/
   general/
-    .claude/                     # unchanged canonical Claude tree
+    .agents/
+      skills/**                  # canonical Agent Skills
+    .claude/                     # Claude-specific files
       CLAUDE.md
       agents/*.md
       commands/*.md
-      skills/**
       hooks/*.py
       scripts/gate.sh
     opencode/
@@ -476,7 +477,7 @@ The generator is a small Python script with one mapping table:
 
 | Thing | Symlink? | Why |
 |---|---|---|
-| skills | **Yes** (or compatibility path) | Byte-identical, OpenCode reads `~/.claude/skills` natively |
+| skills | **Yes** | Byte-identical; OpenCode and DSH read `~/.agents/skills` natively, and Claude Code uses the `~/.claude/skills` mirror |
 | plugins | **Yes** | Hand-written OpenCode-native TS; no transformation |
 | agents, commands, AGENTS.md | **No — generate** | Frontmatter differs |
 | `opencode.jsonc`, `cli.json` | **No — generate** | Need per-OS merge and JSONC→JSON normalisation |
@@ -493,7 +494,7 @@ A bridge plugin is a valid intermediate step: one `hooks-bridge/index.ts` that m
 - Create a throwaway `$OPENCODE_CONFIG_DIR`, deploy only skills, confirm every skill appears and loads.
 
 **Stage 1 — skills (no code).**
-- Point OpenCode at the deployed `~/.claude/skills` (automatic) or symlink `~/.config/opencode/skills`.
+- Deploy skills to `~/.agents/skills` (automatic for OpenCode and DSH); `deploy.sh` mirrors them into `~/.claude/skills` for Claude Code.
 - Confirm `skill-overseer`/`dewey-decimal` scripts still resolve `$CLAUDE_CONFIG_DIR`.
 - Known gap: `skillOverrides` leasing is invisible to OpenCode; decide whether to accept “all skills always advertised” or add deny permissions.
 

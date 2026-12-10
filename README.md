@@ -11,8 +11,10 @@ Everything that used to live under `.claude/` in
 ## Layout
 
 ```
+home/general/.agents/   shared on every machine: Agent Skills
+  skills/               (`~/.agents/skills`; also mirrored to `~/.claude`)
 home/general/.claude/   shared on every machine: CLAUDE.md, agents, commands,
-                        hooks, scripts, skills, routing tables, hook docs
+                        hooks, scripts, routing tables, hook docs
 home/general/.config/   shared OpenCode config: opencode.jsonc, cli.json,
   opencode/             plugins/claude-hooks.ts (Claude hook bridge)
 home/general/bin/       ~/bin helpers: opencode-docker (run the container
@@ -28,8 +30,13 @@ genuinely OS- or machine-specific files belong in `home/linux/` or
 `home/osx/`. The pre-commit hook rejects shared files that reappear per OS.
 
 `home/<os>/.claude/<path>` is symlinked to `$CLAUDE_CONFIG_DIR/<path>`
-(default `~/.claude/<path>`), and `home/<os>/.config/opencode/<path>` to
+(default `~/.claude/<path>`), `home/<os>/.agents/<path>` to `$AGENTS_DIR/<path>`
+(default `~/.agents/<path>`), and `home/<os>/.config/opencode/<path>` to
 `$HOME/.config/opencode/<path>`.
+
+Skills are deployed once to `~/.agents/skills`, which DSH, dsh-tui and OpenCode
+v2 all read. Claude Code only reads `$CLAUDE_CONFIG_DIR/skills`, so each skill
+is also symlinked there.
 
 Local OpenCode secrets (`service.json`, `auth.json`) and `node_modules/` stay
 out of the repo; they are listed in `.gitignore`.
@@ -42,12 +49,14 @@ out of the repo; they are listed in `.gitignore`.
 CLAUDE_CONFIG_DIR=~/.claude.personal ./deploy.sh osx
 ```
 
-`deploy.sh` installs `home/general` first, then the selected OS. It skips
+`deploy.sh` installs `home/general` first, then the selected OS. It mirrors
+`~/.agents/skills` into `$CLAUDE_CONFIG_DIR/skills`. It skips
 `__pycache__`, `.pytest_cache`, `.ruff_cache`, `.scratch` and `node_modules`,
-and removes stale symlinks that point into this repo but no longer resolve. If a managed directory
-(`agents`, `commands`, `hooks`, `scripts`, `skills`) is itself a symlink into
-this repo, it replaces it with a real directory before linking the files. It
-also sets `core.hooksPath` to `.githooks`.
+and removes stale symlinks that point into this repo or `$AGENTS_DIR` but no
+longer resolve. If a managed directory (`agents`, `commands`, `hooks`,
+`scripts`, `skills`) is itself a symlink into this repo, it replaces it with a
+real directory before linking the files. It also sets `core.hooksPath` to
+`.githooks`.
 
 ## Docker (OpenCode)
 
@@ -190,7 +199,7 @@ Bypass with `SKIP_SETTINGS_DRIFT=1 git commit ...`.
 
 - [OpenCode port](docs/opencode-port.md): what maps, what needs an adapter, and
   what has no equivalent. Short version: skills work unchanged because OpenCode
-  reads `~/.claude/skills`; instructions, agents and commands need generated
+  and DSH read `~/.agents/skills`; instructions, agents and commands need generated
   adapters; the Python hooks need a TypeScript plugin bridge, with deny rules
   rewritten as OpenCode permission rules.
 - [Skill nudge system](home/general/.claude/skill-nudge-system.md)
