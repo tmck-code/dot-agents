@@ -164,18 +164,25 @@ Sources: <https://opencode.ai/v2/docs/commands>, <https://github.com/anomalyco/o
 
 Both files are **syntactically compatible** with OpenCode: same `$ARGUMENTS`, same `` !`...` `` blocks, same plain-Markdown body.
 
+Generated copies now live in the repo:
+
+- `home/general/.config/opencode/commands/handoff-write.md` and `handoff-resume.md`
+- `home/general/.agents/skills/handoff-write/` and `handoff-resume/` (DSH/OpenCode skills, `.no-claude-mirror`)
+
+The generated copies resolve skills through `$HOME/.agents/skills`. The `overseer.py enable dewey-decimal` call is dropped: it writes Claude Code's `settings.local.json` skill leasing, which OpenCode and DSH do not read, and the command injects `SKILL.md` directly.
+
 Real incompatibilities:
 
 | Issue | Effect in OpenCode | Fix |
 |---|---|---|
 | `allowed-tools: Bash("...")` | Ignored. No per-command tool allowlist. | Put rules in `permissions` (global or agent) if you actually need the restriction |
 | `disable-model-invocation: true` | Ignored; OpenCode commands are user-invoked only, so behaviour is effectively the same | None |
-| `${CLAUDE_CONFIG_DIR:-$HOME/.claude}` in shell blocks | OpenCode does not set `CLAUDE_CONFIG_DIR`; falls back to `$HOME/.claude`, which is where this repo deploys, so it happens to work | Generate the OpenCode copy with `${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}` or export `CLAUDE_CONFIG_DIR` |
+| `${CLAUDE_CONFIG_DIR:-$HOME/.claude}` in shell blocks | OpenCode does not set `CLAUDE_CONFIG_DIR`; falls back to `$HOME/.claude`, which is where this repo deploys, so it happens to work | Done: the generated copies use `$HOME/.agents/skills`, which OpenCode and DSH read natively |
 | `awk ... ${CLAUDE_CONFIG_DIR}/skills/handoff/SKILL.md` | Local skill path, unrelated to OpenCode | Already fixed; keep |
 | `argument-hint` | Ignored | Drop in generated copy |
 | `!` blocks run outside permissions | Same risk as Claude, but OpenCode explicitly warns about it | Only run trusted commands; do not interpolate `$ARGUMENTS` into shell |
 
-**Verdict:** both commands should be *executed* successfully after generation. The shell interpolation is the part to test first, especially `shelf.sh handoff` and the `overseer.py enable dewey-decimal` call, because those scripts resolve paths from `$CLAUDE_CONFIG_DIR`.
+**Verdict:** both commands are generated and should *execute* successfully. Remaining test work: the `!` blocks and the `shelf.sh handoff` / `shelf.sh start` paths when `CLAUDE_CONFIG_DIR` is set and unset. The generated copies no longer call `overseer.py`.
 
 ---
 
@@ -503,7 +510,7 @@ A bridge plugin is a valid intermediate step: one `hooks-bridge/index.ts` that m
 - Decide the per-project story: OpenCode combines all `AGENTS.md`; this repo's CLAUDE.md claims project wins. Update the source text if OpenCode is a first-class target.
 
 **Stage 3 — commands.**
-- Generate the two handoff commands; test `$ARGUMENTS`, `!` blocks, and `shelf.sh` paths under both `CLAUDE_CONFIG_DIR` set and unset.
+- The two handoff commands are generated. Remaining: test `$ARGUMENTS`, `!` blocks, and `shelf.sh` paths under both `CLAUDE_CONFIG_DIR` set and unset.
 - Confirm `allowed-tools` removal does not widen anything you care about (shell blocks already bypass permissions).
 
 **Stage 4 — agents.**

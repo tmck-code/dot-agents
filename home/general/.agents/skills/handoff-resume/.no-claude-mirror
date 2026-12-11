@@ -1,0 +1,2 @@
+DSH-only user-invocable skill. Keep it out of ~/.claude/skills so it does not
+collide with the Claude Code /handoff-resume command.
