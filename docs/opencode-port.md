@@ -160,14 +160,16 @@ For `Explore`, deny `edit` and `shell` except the narrow `.scratch` write you ac
 
 Sources: <https://opencode.ai/v2/docs/commands>, <https://github.com/anomalyco/opencode/blob/dev/packages/core/src/config/plugin/command.ts>.
 
-### 4.2 `handoff-write` / `handoff-resume` compatibility
+### 4.2 `handoff-write` / `handoff-resume` / `spa-serve` compatibility
 
-Both files are **syntactically compatible** with OpenCode: same `$ARGUMENTS`, same `` !`...` `` blocks, same plain-Markdown body.
+All three files are **syntactically compatible** with OpenCode: same `$ARGUMENTS`, same `` !`...` `` blocks or plain shell blocks, same Markdown body.
 
 Generated copies now live in the repo:
 
-- `home/general/.config/opencode/commands/handoff-write.md` and `handoff-resume.md`
+- `home/general/.config/opencode/commands/handoff-write.md`, `handoff-resume.md` and `spa-serve.md`
 - `home/general/.agents/skills/handoff-write/` and `handoff-resume/` (DSH/OpenCode skills, `.no-claude-mirror`)
+
+`spa-serve.md` drops `allowed-tools` and `argument-hint` (inert in OpenCode) and keeps the `${CLAUDE_CONFIG_DIR:-$HOME/.claude}` script path: OpenCode does not set that variable, so it falls back to `$HOME/.claude`, where `deploy.sh` installs `scripts/spa-serve.py`. It has no `!` blocks, so OpenCode's pre-execution shell interpolation is not involved.
 
 The generated copies resolve skills through `$HOME/.agents/skills`. The `overseer.py enable dewey-decimal` call is dropped: it writes Claude Code's `settings.local.json` skill leasing, which OpenCode and DSH do not read, and the command injects `SKILL.md` directly.
 
@@ -177,12 +179,12 @@ Real incompatibilities:
 |---|---|---|
 | `allowed-tools: Bash("...")` | Ignored. No per-command tool allowlist. | Put rules in `permissions` (global or agent) if you actually need the restriction |
 | `disable-model-invocation: true` | Ignored; OpenCode commands are user-invoked only, so behaviour is effectively the same | None |
-| `${CLAUDE_CONFIG_DIR:-$HOME/.claude}` in shell blocks | OpenCode does not set `CLAUDE_CONFIG_DIR`; falls back to `$HOME/.claude`, which is where this repo deploys, so it happens to work | Done: the generated copies use `$HOME/.agents/skills`, which OpenCode and DSH read natively |
+| `${CLAUDE_CONFIG_DIR:-$HOME/.claude}` in shell blocks | OpenCode does not set `CLAUDE_CONFIG_DIR`; falls back to `$HOME/.claude`, which is where this repo deploys, so it happens to work | Done: the handoff copies use `$HOME/.agents/skills`, which OpenCode and DSH read natively; `spa-serve` keeps the fallback because its script lives under `~/.claude/scripts` |
 | `awk ... ${CLAUDE_CONFIG_DIR}/skills/handoff/SKILL.md` | Local skill path, unrelated to OpenCode | Already fixed; keep |
 | `argument-hint` | Ignored | Drop in generated copy |
 | `!` blocks run outside permissions | Same risk as Claude, but OpenCode explicitly warns about it | Only run trusted commands; do not interpolate `$ARGUMENTS` into shell |
 
-**Verdict:** both commands are generated and should *execute* successfully. Remaining test work: the `!` blocks and the `shelf.sh handoff` / `shelf.sh start` paths when `CLAUDE_CONFIG_DIR` is set and unset. The generated copies no longer call `overseer.py`.
+**Verdict:** these commands are generated and should *execute* successfully. Remaining test work: the `!` blocks and the `shelf.sh handoff` / `shelf.sh start` paths when `CLAUDE_CONFIG_DIR` is set and unset. The generated copies no longer call `overseer.py`.
 
 ---
 
