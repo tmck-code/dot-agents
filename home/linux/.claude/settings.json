@@ -173,7 +173,7 @@
   },
   "enabledPlugins": {
     "skill-creator@claude-plugins-official": false,
-    "frontend-design@claude-plugins-official": false,
+    "frontend-design@claude-plugins-official": true,
     "superpowers@claude-plugins-official": false,
     "feature-dev@claude-plugins-official": false,
     "claude-code-setup@claude-plugins-official": false,
@@ -204,14 +204,15 @@
     }
   },
   "effortLevel": "low",
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "autoCompactWindow": 400000,
+      "effortLevel": "low"
+    }
+  },
   "tui": "fullscreen",
   "autoMemoryEnabled": false,
   "skipDangerousModePermissionPrompt": true,
   "remoteControlAtStartup": false,
-  "agentPushNotifEnabled": true,
-  "modelSettings": {
-    "claude-opus-5-5": {
-      "autoCompactWindow": 400000
-    }
-  }
+  "agentPushNotifEnabled": true
 }

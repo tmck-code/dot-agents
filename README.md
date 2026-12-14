@@ -17,7 +17,7 @@ home/general/.claude/   shared on every machine: CLAUDE.md, agents, commands,
                         hooks, scripts, routing tables, hook docs
 home/general/.config/   shared OpenCode config: opencode.jsonc, cli.json,
   opencode/             plugins/claude-hooks.ts (Claude hook bridge)
-home/general/bin/       ~/bin helpers: opencode-docker (run the container
+home/general/bin/       ~/bin helpers: ocs (run the container
                         against the current repo)
 home/linux/.claude/     Linux-only: settings.json, hooks/agent-notify.py,
                         scripts/agent-watch.sh
@@ -91,20 +91,19 @@ Or, after `./deploy.sh linux|osx`, the same launcher is on `~/bin`:
 
 ```
 cd ~/dev/some-project
-opencode-docker --stack          # first run: start the safe stack + online lease
-opencode-docker --stack-local    # or start the optional local llama.cpp model
-opencode-docker
-opencode-docker --shell
-opencode-docker run "summarise this repo"
-opencode-docker --status         # show the safe-stack containers
-opencode-docker --down           # stop the safe stack (--down --volumes wipes state)
+ocs                  # start the safe stack + online lease, then run opencode2
+ocs --local          # or -l: use the optional local llama.cpp model instead
+ocs --shell          # bash in the same container setup
+ocs run "summarise this repo"
+ocs --status         # show the safe-stack containers
+ocs --down           # stop the safe stack (--down --volumes wipes state)
 ```
 
 It mounts the git root of `$PWD` at the same absolute path inside the
-container. `--stack` starts the documented safe stack and approves a lease for
-an online model (`OPENCODE_MODEL`, default `litellm/deepseek-chat`);
-`--stack-local` does the same for the profile-gated llama.cpp model, then
-launches. `REPO_ROOT=/path` overrides the mount; `--unsafe` is for trusted
+container. It starts the documented safe stack only if it is not already
+healthy, then approves a lease for an online model (`OPENCODE_MODEL`, default
+`litellm/deepseek-chat`) and launches. `--local` (`-l`) does the same for the
+profile-gated llama.cpp model. `REPO_ROOT=/path` overrides the mount; `--unsafe` is for trusted
 debugging only.
 
 It bind-mounts the repo at the same absolute path, plus `~/.claude` (or

@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+# ocs: run the OpenCode dev container ("opencode sandbox") against the repo
+# you are standing in.
+#
+#   ocs                       # safe stack + online lease, then opencode2 in the container
+#   ocs run "explain"         # positional arguments go to opencode2
+#   ocs --local / -l          # safe stack + local llama.cpp lease instead
+#   ocs --shell               # bash in the same container setup
+#   ocs --read-only           # run.sh options pass through to run.sh
+#   ocs --unsafe              # legacy trust model, no stack, for trusted debugging
+#   ocs --status              # show the safe-stack containers
+#   ocs --down                # stop the safe stack (add --volumes to wipe state)
+#
+# The git root of $PWD (or $PWD itself outside git) is mounted at the same
+# absolute path inside the container. Override the mount with REPO_ROOT, or
+# point at a different launcher with OPENCODE_DOCKER_RUN_SH. If DOCKER_HOST is
+# unset and $XDG_RUNTIME_DIR/docker.sock exists, the rootless daemon is used.
+set -euo pipefail
+
+# Resolve this script through the ~/bin symlink to the dot-agents checkout.
+if command -v realpath >/dev/null 2>&1; then
+  self="$(realpath "${BASH_SOURCE[0]}")"
+else
+  self="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${BASH_SOURCE[0]}")"
+fi
+here="$(cd "$(dirname "$self")" && pwd -P)"
+repo_root="${REPO_ROOT:-$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PWD")}"
+repo_root="$(cd "$repo_root" && pwd -P)"
+export REPO_ROOT="$repo_root"
+
+# Pass the GitHub owner/repo scope to the stack scripts so the lease covers
+# git/gh as well as the model.
+if [[ -z "${OPENCODE_LEASE_REPO:-}" ]]; then
+  url="$(git -C "$repo_root" config --get remote.origin.url 2>/dev/null || true)"
+  case "$url" in
+    https://*@github.com/*) url="${url#https://*@github.com/}" ;;
+    https://github.com/*)   url="${url#https://github.com/}" ;;
+    ssh://git@github.com/*) url="${url#ssh://git@github.com/}" ;;
+    git@github.com:*)       url="${url#git@github.com:}" ;;
+    *) url="" ;;
+  esac
+  url="${url%.git}"
+  [[ "$url" == */* ]] && export OPENCODE_LEASE_REPO="$url"
+fi
+
+run_sh="${OPENCODE_DOCKER_RUN_SH:-$here/../../../docker/opencode/run.sh}"
+if [[ ! -x "$run_sh" ]]; then
+  echo "error: OpenCode docker launcher not found or not executable: $run_sh" >&2
+  echo "       set OPENCODE_DOCKER_RUN_SH to override" >&2
+  exit 1
+fi
+docker_dir="$(cd "$(dirname "$run_sh")" && pwd -P)"
+
+# Prefer the rootless daemon when the caller did not choose one.
+if [[ -z "${DOCKER_HOST:-}" && -n "${XDG_RUNTIME_DIR:-}" && -S "$XDG_RUNTIME_DIR/docker.sock" ]]; then
+  export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/docker.sock"
+fi
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo "error: docker not found on PATH" >&2
+  exit 1
+fi
+
+usage() {
+  local BOLD='' DIM='' RESET='' CYAN='' GREEN='' YELLOW=''
+  if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+    BOLD=$'\e[1m' DIM=$'\e[2m' RESET=$'\e[0m'
+    CYAN=$'\e[36m' GREEN=$'\e[32m' YELLOW=$'\e[33m'
+  fi
+  cat <<EOF
+${BOLD}Usage:${RESET} ${GREEN}ocs${RESET} [wrapper options] [run.sh options] [opencode2 arguments]
+
+With no arguments, ocs uses the safe stack (starting it only if it is not
+already healthy), approves an online-model lease and runs ${GREEN}opencode2${RESET} in
+the container. Positional arguments go to opencode2, e.g.
+${GREEN}ocs run "summarise this repo"${RESET} runs ${GREEN}opencode2 run "summarise this repo"${RESET}.
+
+${BOLD}Wrapper options:${RESET}
+  ${CYAN}-l, --local${RESET}      lease the local llama.cpp model instead of an online model
+  ${CYAN}--status${RESET}         show the safe-stack containers
+  ${CYAN}--down${RESET}           stop the safe stack (pass ${CYAN}--volumes${RESET} to remove named volumes)
+  ${CYAN}--unsafe${RESET}         legacy trust model, no stack, for trusted debugging
+  ${CYAN}--shell${RESET}          bash prompt in the container instead of opencode2
+  ${CYAN}-h, --help${RESET}       show this help and run.sh options
+
+${DIM}Other options that start with - (e.g. --read-only) are passed to run.sh.${RESET}
+
+${BOLD}Subcommands${RESET} ${DIM}(passed to run.sh, no stack is started)${RESET}${BOLD}:${RESET}
+  ${CYAN}review${RESET} [ID]      show the diff of a session branch and flag executable config
+  ${CYAN}sessions${RESET}         list sessions of this repository
+  ${CYAN}clean${RESET} ID         delete a session and its review ref
+
+${BOLD}Environment:${RESET}
+  ${YELLOW}DOCKER_HOST${RESET}      defaults to \$XDG_RUNTIME_DIR/docker.sock (rootless daemon)
+                   when that socket exists
+  ${YELLOW}OPENCODE_MODEL${RESET}   model for the online lease (default litellm/deepseek-chat);
+                   export the same value when launching OpenCode to match it
+  ${YELLOW}NO_COLOR${RESET}         set to turn off colour in this help
+EOF
+}
+
+# stack_healthy <container>...: true when every named container is running and
+# its health check reports healthy.
+stack_healthy() {
+  local name status
+  for name in "$@"; do
+    status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$name" 2>/dev/null)" || return 1
+    [[ "$status" == healthy ]] || return 1
+  done
+}
+
+compose=(docker compose -f "$docker_dir/stack/docker-compose.yml" --profile llama --profile tools)
+
+# The safe stack (internal network, Squid, broker, LiteLLM) with an online-model
+# lease is the default. --local adds the optional llama.cpp profile and leases
+# qwen-local instead. There is one stack: if it is already healthy it is reused
+# and only a new lease is approved. --unsafe starts nothing.
+args=("$@")
+
+# Session subcommands only touch the host repository and session directories,
+# so they run before the image check and without the stack.
+if (( ${#args[@]} > 0 )); then
+  case "${args[0]}" in
+    review|sessions|clean)
+      export REPO_ROOT="$repo_root"
+      exec "$run_sh" "${args[@]}"
+      ;;
+  esac
+fi
+want_local=0
+want_unsafe=0
+want_help=0
+want_down=0
+want_status=0
+want_shell=0
+pass_args=()
+oc_args=()
+i=0
+while (( i < ${#args[@]} )); do
+  arg="${args[i]}"
+  case "$arg" in
+    -l|--local) want_local=1 ;;
+    --unsafe) want_unsafe=1; pass_args+=("$arg") ;;
+    --down) want_down=1 ;;
+    --status) want_status=1 ;;
+    -h|--help) want_help=1 ;;
+    --shell) want_shell=1; pass_args+=("$arg") ;;
+    --) pass_args+=("${args[@]:i}"); break ;;
+    -*) pass_args+=("$arg") ;;
+    *)
+      if (( want_shell )); then
+        pass_args+=("$arg")
+      else
+        # First positional argument: it and everything after go to opencode2.
+        oc_args=("${args[@]:i}")
+        break
+      fi
+      ;;
+  esac
+  i=$((i + 1))
+done
+
+if (( want_down && want_status )); then
+  echo "error: --down and --status are mutually exclusive" >&2
+  exit 2
+fi
+
+# Default command: opencode2 in the container, as `--shell -c 'opencode2'`.
+if (( ! want_shell && ! want_down && ! want_status && ! want_help )); then
+  oc_cmd="opencode2"
+  for arg in "${oc_args[@]}"; do
+    oc_cmd+=" $(printf '%q' "$arg")"
+  done
+  pass_args+=(--shell -c "$oc_cmd")
+fi
+
+# A missing image otherwise surfaces only after the stack and lease are ready.
+if (( ! want_help && ! want_down && ! want_status )); then
+  image="${IMAGE:-opencode-dev:local}"
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    echo "OpenCode image '$image' is missing; building it first..." >&2
+    make -C "$docker_dir" build
+  fi
+fi
+
+if (( want_help )); then
+  usage
+  echo
+  exec "$run_sh" --help
+elif (( want_down )); then
+  "${compose[@]}" down --remove-orphans "${pass_args[@]}"
+  # `run.sh` starts the agent with `docker run` (no compose service), so a
+  # running agent can keep the network alive after compose down. Remove any
+  # leftover container attached to the dedicated network, then the network.
+  leftovers="$(docker ps -q --filter network=opencode-agent 2>/dev/null || true)"
+  if [[ -n "$leftovers" ]]; then
+    echo "Stopping leftover agent containers..." >&2
+    # shellcheck disable=SC2086
+    docker rm -f $leftovers >/dev/null
+  fi
+  docker network rm opencode-agent >/dev/null 2>&1 || true
+  exit 0
+elif (( want_status )); then
+  exec "${compose[@]}" ps "${pass_args[@]}"
+elif (( want_unsafe )); then
+  :
+elif (( want_local )); then
+  if stack_healthy opencode-litellm opencode-broker opencode-llama; then
+    echo "Using the running safe OpenCode stack; approving a local-model lease..." >&2
+    make -C "$docker_dir" llama-lease
+  else
+    echo "Starting the safe OpenCode stack with the local llama.cpp model (this can take a minute)..." >&2
+    make -C "$docker_dir" llama-up
+  fi
+  export OPENCODE_MODEL="${OPENCODE_MODEL:-litellm/qwen-local}"
+elif stack_healthy opencode-litellm opencode-broker; then
+  echo "Using the running safe OpenCode stack; approving an online-model lease..." >&2
+  make -C "$docker_dir" online-lease
+else
+  echo "Starting the safe OpenCode stack with an online-model lease (this can take a minute)..." >&2
+  make -C "$docker_dir" online-up
+fi
+
+printf 'OpenCode container: %s\n' "$repo_root" >&2
+export REPO_ROOT="$repo_root"
+exec "$run_sh" "${pass_args[@]}"
