@@ -147,6 +147,27 @@ log_event() {
 }
 
 # ---- repo and session helpers ---------------------------------------------------
+# github_ssh_to_https URL: print https://github.com/OWNER/REPO.git for a GitHub
+# SSH remote URL, else print nothing. Pure: no git, no network.
+github_ssh_to_https() {
+  local url="$1" owner repo
+  local re_scp='^git@[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm]:([^/]+)/([^/]+)$'
+  local re_ssh='^ssh://(git@)?[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm](:22)?/([^/]+)/([^/]+)$'
+  if [[ "$url" =~ $re_scp ]]; then
+    owner="${BASH_REMATCH[1]}" repo="${BASH_REMATCH[2]}"
+  elif [[ "$url" =~ $re_ssh ]]; then
+    owner="${BASH_REMATCH[3]}" repo="${BASH_REMATCH[4]}"
+  else
+    return 0
+  fi
+  repo="${repo%.git}"
+  local name_re='^[A-Za-z0-9_.][A-Za-z0-9_.-]*$'
+  [[ "$owner" =~ $name_re && "$repo" =~ $name_re ]] || return 0
+  [[ "$owner" != *..* && "$repo" != *..* ]] || return 0
+  [[ "$owner" != . && "$repo" != . ]] || return 0
+  printf 'https://github.com/%s/%s.git\n' "$owner" "$repo"
+}
+
 resolve_repo_root() {
   # Repo to expose. Default to the git root of the caller's directory, so
   # running from a subdirectory uses the whole repo; fall back to $PWD outside
@@ -606,7 +627,7 @@ create_session_workspace() {
   if [[ "$origin_url" == https://* ]]; then
     origin_url="$(sed -E 's#^(https://)[^/@]*@#\1#' <<<"$origin_url")"
   else
-    origin_url=""
+    origin_url="$(github_ssh_to_https "$origin_url")"
   fi
 
   # Clone from the common dir (the only host git path mounted, read-only). With
@@ -664,6 +685,36 @@ DATA_DIR="$(cd "$DATA_DIR" && pwd -P)"
 STATE_DIR="$(cd "$STATE_DIR" && pwd -P)"
 CACHE_DIR="$(cd "$CACHE_DIR" && pwd -P)"
 
+# Build the staged, read-only copy of the OpenCode config dir at <dest>.
+# OpenCode v2 keeps its background-server config (service.json) in the config
+# dir. A session must not see the host's copy (mode 0600, holds the host server
+# password), and OpenCode fails on a read-only dir when the file is missing. So
+# each session gets its own service.json with its own password. node_modules is
+# not copied; it is mounted read-only from the host onto the empty dir here.
+stage_opencode_config() {
+  local dest="$1" entry name
+  mkdir -p "$dest"
+  chmod 0755 "$dest"
+  shopt -s dotglob nullglob
+  for entry in "$CONFIG_DIR"/*; do
+    name="${entry##*/}"
+    [[ "$name" == service.json || "$name" == node_modules ]] && continue
+    (umask 022; cp -RL --no-preserve=ownership "$entry" "$dest/$name" 2>/dev/null \
+      || cp -RL "$entry" "$dest/$name") \
+      || echo "warning: could not fully copy $entry into the staged OpenCode config dir" >&2
+  done
+  shopt -u dotglob nullglob
+  [[ -d "$CONFIG_DIR/node_modules" ]] && mkdir -p "$dest/node_modules"
+  # Host config files can be mode 0600 (OpenCode rewrites cli.json that way,
+  # and some linked files are 0600). The container agent uid must be able to
+  # read every staged file.
+  find "$dest" -type d -exec chmod 0755 {} +
+  find "$dest" -type f -exec chmod 0644 {} +
+  printf '{\n  "hostname": "127.0.0.1",\n  "password": "%s"\n}\n' \
+    "$(openssl rand -hex 32)" > "$dest/service.json"
+  chmod 0644 "$dest/service.json"
+}
+
 # Build the staged, read-only copy of the Claude config dir at <dest>. Only the
 # CLAUDE_ALLOW_DIRS entries are copied (symlinks dereferenced). settings.json is
 # rewritten to keep only hooks, permissions and model, plus env entries whose
@@ -679,6 +730,9 @@ stage_claude_dir() {
       cp -RL --no-preserve=ownership "$CLAUDE_DIR/$entry" "$dest/$entry" 2>/dev/null \
         || cp -RL "$CLAUDE_DIR/$entry" "$dest/$entry"
     ) || echo "warning: could not fully copy $CLAUDE_DIR/$entry into the staged Claude dir" >&2
+    # .trash holds deleted entries (mode 0700); it is not config and the agent
+    # uid cannot read it, so drop it from the staged copy.
+    rm -rf "$dest/$entry/.trash"
   done
   if [[ -f "$CLAUDE_DIR/settings.json" ]]; then
     if ! jq '{hooks, permissions, model}
@@ -793,6 +847,7 @@ if (( ! unsafe )); then
   safe_preflight
   create_session_workspace
   stage_claude_dir "$SESSION_DIR/claude"
+  stage_opencode_config "$SESSION_DIR/opencode-config"
   if ! check_other_readable "$SESSION_DIR/claude"; then
     echo "       Session $SESSION_ID was created; remove it with: run.sh clean $SESSION_ID" >&2
     exit 1
@@ -927,12 +982,16 @@ if (( unsafe )); then
 else
   docker_args+=(
     -v "$SESSION_DIR/claude:/home/agent/.claude:ro"
-    -v "$CONFIG_DIR:/home/agent/.config/opencode:ro"
+    -v "$SESSION_DIR/opencode-config:/home/agent/.config/opencode:ro"
     -v "opencode-data:/home/agent/.local/share/opencode"
     -v "opencode-state:/home/agent/.local/state/opencode"
     -v "opencode-cache:/home/agent/.cache/opencode"
     -v "opencode-audit:/var/log/opencode"
   )
+fi
+
+if (( ! unsafe )) && [[ -d "$CONFIG_DIR/node_modules" ]]; then
+  docker_args+=(-v "$CONFIG_DIR/node_modules:/home/agent/.config/opencode/node_modules:ro")
 fi
 
 if [[ -d "$HOME/.agents" ]]; then

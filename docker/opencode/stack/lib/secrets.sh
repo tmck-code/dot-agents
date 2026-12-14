@@ -52,8 +52,16 @@ ensure_empty_file() {
 # empty placeholder for each user-provided file (litellm.env, github-app.pem).
 ensure_stack_secrets() {
   local dir="$1"
-  # Secret files belong to the invoking user; compose runs the broker as that user.
-  export OPENCODE_UID="${OPENCODE_UID:-$(id -u)}" OPENCODE_GID="${OPENCODE_GID:-$(id -g)}"
+  # Secret files belong to the invoking user (mode 0600); compose runs the
+  # services that read them as that user. On a rootless daemon the host user is
+  # container uid 0, so use 0:0 there; on a rootful daemon use the host uid/gid.
+  local def_uid def_gid
+  if [[ "$(docker info -f '{{.SecurityOptions}}' 2>/dev/null)" == *name=rootless* ]]; then
+    def_uid=0 def_gid=0
+  else
+    def_uid="$(id -u)" def_gid="$(id -g)"
+  fi
+  export OPENCODE_UID="${OPENCODE_UID:-$def_uid}" OPENCODE_GID="${OPENCODE_GID:-$def_gid}"
   mkdir -p "$dir" "$dir/services"
   chmod 700 "$dir" "$dir/services"
 

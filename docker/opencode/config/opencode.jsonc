@@ -109,11 +109,11 @@
   // in LiteLLM and never enter this container. The catalogue below lists both
   // online aliases and the optional local model, so `/model` can switch without
   // rebuilding the image.
-  "provider": {
+  "providers": {
     "litellm": {
-      "npm": "@ai-sdk/openai-compatible",
+      "package": "@opencode/ai/providers/openai-compatible",
       "name": "LiteLLM (local)",
-      "options": {
+      "settings": {
         "baseURL": "{env:LITELLM_BASE_URL}",
         "apiKey": "{env:LITELLM_API_KEY}"
       },
@@ -141,6 +141,9 @@
         "qwen-local": {
           "name": "Qwen3.5 4B (local, via LiteLLM)",
           "limit": { "context": 65536, "output": 8192 },
+          // llama.cpp reads max_tokens, not the OpenAI-compatible default
+          // max_completion_tokens.
+          "compatibility": { "maxTokensField": "max_tokens" },
           // Qwen3.5 can emit tens of thousands of thinking tokens for a
           // coding prompt, which looks like a hang before the first header.
           // Keep thinking off by default for this local alias; remove this

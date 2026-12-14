@@ -516,7 +516,7 @@ Layout, under `${XDG_STATE_HOME:-~/.local/state}/opencode/sessions/<id>/`
 - A host `git gc --prune=now` after a history rewrite of the base can remove
   objects that a running session needs.
 
-Subcommands. They must be the first argument. `opencode-docker` passes them
+Subcommands. They must be the first argument. `ocs` passes them
 through to `run.sh`.
 
 ```bash

@@ -267,7 +267,7 @@ services:
     image: ghcr.io/berriai/litellm:main-stable@sha256:c169fb3adc514fcf210377c203f3de406d54f10bfdacf13948a4a839db9af7de
     container_name: opencode-litellm
     restart: unless-stopped
-    user: "1000:1000"
+    user: "${OPENCODE_UID:-1000}:${OPENCODE_GID:-1000}"
     networks:
       - opencode-agent
       - opencode-egress
