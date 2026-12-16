@@ -105,10 +105,13 @@ newer than the version label on the local image, `ocs` rebuilds the image with
 `OPENCODE_VERSION=<latest>` before starting the stack. If the check fails
 (for example offline), it uses the existing image.
 
-`--share PATH` (repeatable) bind-mounts a host file or directory read-only at
-the same absolute path in the container and lists the paths in
-`OPENCODE_SHARED_FILES`. This is how to expose untracked files, such as a zip
-archive, to the safe-mode session clone.
+`--share PATH` (repeatable) bind-mounts a host file or directory read-only.
+A path inside the repository appears at the same relative path in the
+safe-mode session clone, so `ocs --share ./bundle.zip` makes `./bundle.zip`
+available in the agent's working directory. Paths outside the repository keep
+their absolute host path. Container paths are listed in
+`OPENCODE_SHARED_FILES`. Tracked repository paths are rejected because the
+clone already has them.
 
 It starts the documented safe stack only if it is not already
 healthy, then approves a lease for an online model (`OPENCODE_MODEL`, default

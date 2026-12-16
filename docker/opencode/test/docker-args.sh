@@ -115,19 +115,36 @@ for value in '--env FOO=bar' '-e FOO=bar' '--name hoi-test-args' '--env FOO=bar 
 done
 
 # --- --share mounts only the named paths read-only ----------------------------------
-printf 'zip placeholder\n' > "$repo/bundle.zip"
-chmod 0644 "$repo/bundle.zip"
-launch ./run.sh --share "$repo/bundle.zip" --shell -c true
+share_name='bundle file.zip'
+share_file="$repo/$share_name"
+work="$tmp/state/opencode/sessions/20260101T120000-abc123/work"
+printf 'zip placeholder\n' > "$share_file"
+chmod 0644 "$share_file"
+launch env OPENCODE_SESSION_ID=20260101T120000-abc123 \
+  ./run.sh --share "$share_file" --shell -c true
 [[ $status -eq 0 ]] || { cat "$tmp/err" >&2; fail "--share exited $status, expected 0"; }
-grep -q -- "-v $repo/bundle.zip:$repo/bundle.zip:ro" "$tmp/log" \
-  || fail "--share did not mount the file read-only at the same path"
-grep -q "OPENCODE_SHARED_FILES=$repo/bundle.zip" "$tmp/log" \
-  || fail "--share did not list the path in OPENCODE_SHARED_FILES"
+grep -q -- "-v $share_file:$work/$share_name:ro" "$tmp/log" \
+  || fail "--share did not mount the in-repo file into the session clone"
+grep -q "OPENCODE_SHARED_FILES=$work/$share_name" "$tmp/log" \
+  || fail "--share did not list the clone path in OPENCODE_SHARED_FILES"
 
-launch ./run.sh --share="$repo/bundle.zip" --shell -c true
+work2="$tmp/state/opencode/sessions/20260101T120002-abc124/work"
+launch env OPENCODE_SESSION_ID=20260101T120002-abc124 \
+  ./run.sh --share="$share_file" --shell -c true
 [[ $status -eq 0 ]] || { cat "$tmp/err" >&2; fail "--share=VALUE exited $status, expected 0"; }
-grep -q -- "-v $repo/bundle.zip:$repo/bundle.zip:ro" "$tmp/log" \
+grep -q -- "-v $share_file:$work2/$share_name:ro" "$tmp/log" \
   || fail "--share=VALUE did not mount the file read-only"
+
+outside="$tmp/outside.zip"
+printf 'outside\n' > "$outside"
+chmod 0644 "$outside"
+launch env OPENCODE_SESSION_ID=20260101T120001-def456 \
+  ./run.sh --share "$outside" --shell -c true
+[[ $status -eq 0 ]] || { cat "$tmp/err" >&2; fail "--share outside exited $status, expected 0"; }
+grep -q -- "-v $outside:$outside:ro" "$tmp/log" \
+  || fail "--share outside did not keep its absolute path"
+grep -q "OPENCODE_SHARED_FILES=$outside" "$tmp/log" \
+  || fail "--share outside was not listed in OPENCODE_SHARED_FILES"
 
 launch ./run.sh --share "$repo/missing.zip" --shell -c true
 [[ $status -eq 2 ]] || fail "--share missing exited $status, expected 2"

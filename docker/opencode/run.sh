@@ -11,7 +11,7 @@
 #   ./run.sh --with-ssh          # mount ~/.ssh and forward the agent
 #   ./run.sh --with-gh           # mount ~/.config/gh read-only
 #   ./run.sh --read-only         # read-only rootfs with tmpfs and named volumes
-#   ./run.sh --share ./file.zip  # mount a host file/dir read-only at the same path
+#   ./run.sh --share ./file.zip  # mount a host file/dir read-only (in-repo: at the same relative path)
 #
 # Safe mode requires the local stack (Squid, broker, LiteLLM) to be healthy, a
 # lease token to exist and a Docker engine that isolates container uids from the
@@ -69,6 +69,7 @@ with_gh=0
 read_only=0
 allow_rootful=0
 share_paths=()
+share_targets=()
 
 usage() {
   cat <<'EOF'
@@ -95,8 +96,9 @@ Options:
   --with-ssh       mount ~/.ssh read-only and forward SSH_AUTH_SOCK on Linux
   --with-gh        mount ~/.config/gh read-only
   --read-only      run the agent root filesystem read-only
-  --share PATH     mount a host file or directory read-only at the same
-                   absolute path (repeatable)
+  --share PATH     mount a host file or directory read-only (repeatable).
+                   Paths inside the repo appear at the same relative path in
+                   the session clone; other paths keep their absolute path.
   -h, --help       show this help
 
 Safe mode (the default) attaches the container to the internal
@@ -710,6 +712,64 @@ create_session_workspace() {
     > "$SESSION_DIR/session.json"
 }
 
+# Maps each --share path to its container path. Paths inside the repo are
+# mounted inside the session clone at the same relative path, with an empty
+# placeholder created at the mount point. Paths outside the repo keep their
+# absolute host path.
+prepare_share_targets() {
+  local path rel target kind
+  local -a entries=()
+  share_targets=()
+  for path in "${share_paths[@]}"; do
+    if [[ "$path" == "$REPO_ROOT"/* ]]; then
+      rel="${path#"$REPO_ROOT"/}"
+      if git -C "$REPO_ROOT" cat-file -e "HEAD:$rel" 2>/dev/null; then
+        echo "error: --share path is tracked in the repository: $rel" >&2
+        echo "       Tracked files are already in the session clone." >&2
+        return 1
+      fi
+      target="$WORK_DIR/$rel"
+      if [[ -d "$path" ]]; then
+        kind="dir"
+      else
+        kind="file"
+      fi
+      entries+=("$target" "$kind")
+      share_targets+=("$target")
+    else
+      share_targets+=("$path")
+    fi
+  done
+  (( ${#entries[@]} > 0 )) || return 0
+  docker run --rm \
+    --user "$AGENT_UID:$AGENT_GID" --network none --cap-drop=ALL \
+    --security-opt=no-new-privileges --env HOME=/tmp \
+    -v "$WORK_DIR:$WORK_DIR" \
+    --entrypoint bash "$IMAGE" -ec '
+      work=$1
+      shift
+      while (( $# >= 2 )); do
+        target=$1 kind=$2
+        shift 2
+        case "$target" in
+          "$work"/*) ;;
+          *) echo "error: invalid share target: $target" >&2; exit 1 ;;
+        esac
+        parent=$(dirname "$target")
+        if [[ -e "$parent" && ! -d "$parent" ]]; then
+          echo "error: --share parent is not a directory: ${parent#"$work"/}" >&2
+          exit 1
+        fi
+        mkdir -p "$parent"
+        if [[ -e "$target" || -L "$target" ]]; then
+          echo "error: --share target already exists in the session clone: ${target#"$work"/}" >&2
+          exit 1
+        fi
+        if [[ "$kind" == dir ]]; then mkdir "$target"; else : > "$target"; fi
+      done
+    ' bash "$WORK_DIR" "${entries[@]}"
+}
+
 # ---- host config/state dirs -------------------------------------------------------
 # Create them as the host user first so Docker does not create them as root on
 # first mount.
@@ -893,6 +953,7 @@ if (( ! unsafe )); then
   done
   safe_preflight
   create_session_workspace
+  prepare_share_targets || exit 1
   stage_claude_dir "$SESSION_DIR/claude"
   stage_opencode_config "$SESSION_DIR/opencode-config"
   if ! check_other_readable "$SESSION_DIR/claude"; then
@@ -935,15 +996,6 @@ if [[ -n "$CONFIG_FILE" ]]; then
   else
     echo "warning: jq not found; local plugin paths in $CONFIG_FILE will not be mounted" >&2
   fi
-fi
-
-for share_path in "${share_paths[@]}"; do
-  docker_args+=(-v "$share_path:$share_path:ro")
-  printf 'Sharing (read-only): %s\n' "$share_path" >&2
-done
-if (( ${#share_paths[@]} > 0 )); then
-  share_list="$(printf '%s\n' "${share_paths[@]}")"
-  docker_args+=(--env "OPENCODE_SHARED_FILES=$share_list")
 fi
 
 if (( ${#extra_docker_args[@]} > 0 )); then
@@ -1021,6 +1073,24 @@ else
     -v "$git_common/objects:$git_common/objects:ro"
   )
   add_git_config "safe.directory" "$WORK_DIR"
+fi
+
+if (( unsafe )); then
+  share_targets=("${share_paths[@]}")
+fi
+for i in "${!share_paths[@]}"; do
+  share_path="${share_paths[i]}"
+  share_target="${share_targets[i]}"
+  docker_args+=(-v "$share_path:$share_target:ro")
+  if [[ "$share_target" == "$share_path" ]]; then
+    printf 'Sharing (read-only): %s\n' "$share_path" >&2
+  else
+    printf 'Sharing (read-only): %s -> %s\n' "$share_path" "$share_target" >&2
+  fi
+done
+if (( ${#share_targets[@]} > 0 )); then
+  share_list="$(printf '%s\n' "${share_targets[@]}")"
+  docker_args+=(--env "OPENCODE_SHARED_FILES=$share_list")
 fi
 
 # Skills are deployed to ~/.agents (read by OpenCode and DSH) and mirrored

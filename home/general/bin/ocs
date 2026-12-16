@@ -81,8 +81,9 @@ ${BOLD}Wrapper options:${RESET}
   ${CYAN}--down${RESET}           stop the safe stack (pass ${CYAN}--volumes${RESET} to remove named volumes)
   ${CYAN}--unsafe${RESET}         legacy trust model, no stack, for trusted debugging
   ${CYAN}--shell${RESET}          bash prompt in the container instead of opencode2
-  ${CYAN}--share PATH${RESET}     mount a host file or directory read-only at the same path
-                   (repeatable; useful for untracked files in safe mode)
+  ${CYAN}--share PATH${RESET}     mount a host file or directory read-only (repeatable).
+                   In-repo paths appear at the same relative path in the
+                   session clone; useful for untracked files
   ${CYAN}-h, --help${RESET}       show this help and run.sh options
 
 ${DIM}Other options that start with - (e.g. --read-only) are passed to run.sh.${RESET}

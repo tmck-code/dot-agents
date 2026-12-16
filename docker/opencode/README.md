@@ -118,7 +118,7 @@ mounts. Safe mode is described under [Secure stack](#secure-stack).
 | `~/.config/gh` (if present) | `/home/agent/.config/gh` | read-only; host `gh auth login` | absent unless `--with-gh` |
 | `~/.ssh` (if present) | `/home/agent/.ssh` | read-only; keys, `config`, `known_hosts` | absent unless `--with-ssh` |
 | `$SSH_AUTH_SOCK` (Linux, when running) | `/ssh-agent` | socket, for git over SSH | absent unless `--with-ssh` |
-| paths passed to `--share` | same absolute path | read-only when given | read-only when given; listed in `OPENCODE_SHARED_FILES` |
+| paths passed to `--share` | in-repo: same relative path in session clone; otherwise same absolute path | read-only when given | read-only when given; listed in `OPENCODE_SHARED_FILES` |
 
 Safe mode also mounts the named volume `opencode-audit`, and the volumes
 `opencode-home-local` and `opencode-home-npm` with `--read-only`.
@@ -438,7 +438,7 @@ key; an already-issued installation token remains valid until GitHub expires it.
 | `--read-only` | Read-only rootfs plus tmpfs `/tmp`, `/run` and named writable volumes for home/caches |
 | `--with-ssh` | Mount `~/.ssh` read-only and forward `SSH_AUTH_SOCK` on Linux (warns) |
 | `--with-gh` | Mount `~/.config/gh` read-only (warns) |
-| `--share PATH` | Mount a host file or directory read-only at the same absolute path (repeatable) |
+| `--share PATH` | Mount a host file or directory read-only (repeatable); in-repo paths appear at the same relative path in the session clone |
 | `--allow-rootful` | Skip the rootless check, for debugging only. Needs `OPENCODE_I_ACCEPT_UNSAFE=1`; warns and writes `launcher.rootful_override` |
 | `--unsafe` | Legacy behaviour: default bridge, host gateway, SSH/gh mounts, token passthrough, no capability/resource defaults (warns) |
 
@@ -514,9 +514,12 @@ Layout, under `${XDG_STATE_HOME:-~/.local/state}/opencode/sessions/<id>/`
 - **Uncommitted changes are not carried into the session.** The clone starts at
   the commit `HEAD` points to. `run.sh` prints a warning when the working tree
   is dirty. To expose a specific untracked file or directory, pass
-  `--share PATH`; it is mounted read-only at its host absolute path and listed
-  in `OPENCODE_SHARED_FILES`. Read-only shared paths must be world-readable
-  (`chmod o+r FILE` or `chmod o+rx DIR`).
+  `--share PATH`; an in-repo path is mounted read-only at the same relative
+  path in `work/`, and a path outside the repo is mounted at its host absolute
+  path. Container paths are listed in `OPENCODE_SHARED_FILES`. Tracked
+  repository paths are rejected because the clone already contains them.
+  Read-only shared paths must be world-readable (`chmod o+r FILE` or
+  `chmod o+rx DIR`).
 - `work/` stays mode 0777 so the agent uid can write to it. The session
   directory above it is 0700, so other host users cannot reach it. The files
   inside `work/` are owned by the agent uid, so the host user cannot delete
