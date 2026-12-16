@@ -112,7 +112,7 @@ mounts. Safe mode is described under [Secure stack](#secure-stack).
 | `${XDG_CONFIG_HOME:-~/.config}/opencode` | `/home/agent/.config/opencode` | read-write; config, including `cli.json` | read-only |
 | local plugin dirs listed in `cli.json` | same absolute path | read-only; keeps absolute `plugins` entries resolvable | read-only |
 | `${XDG_DATA_HOME:-~/.local/share}/opencode` | `/home/agent/.local/share/opencode` | read-write; auth, sessions, db | named volume `opencode-data` |
-| `${XDG_STATE_HOME:-~/.local/state}/opencode` | `/home/agent/.local/state/opencode` | read-write | named volume `opencode-state` |
+| `${XDG_STATE_HOME:-~/.local/state}/opencode` | `/home/agent/.local/state/opencode` | read-write | per-session `state/` directory (isolates OpenCode's `service.json`) |
 | `${XDG_CACHE_HOME:-~/.cache}/opencode` | `/home/agent/.cache/opencode` | read-write | named volume `opencode-cache` |
 | `~/.gitconfig` (if present) | `/home/agent/.gitconfig` | read-only | read-only |
 | `~/.config/gh` (if present) | `/home/agent/.config/gh` | read-only; host `gh auth login` | absent unless `--with-gh` |
@@ -272,7 +272,7 @@ the build reuses that group name instead of failing. A UID that already exists
 in the image is a build error; pass another free `UID=`.
 
 If you built the image before this change, rebuild it and remove the old named
-volumes (`opencode-data`, `opencode-state`, `opencode-cache`, `opencode-audit`),
+volumes (`opencode-data`, `opencode-cache`, `opencode-audit`),
 which belong to the old uid. `run.sh` detects an unwritable volume and prints
 the `docker volume rm` command.
 
@@ -500,6 +500,7 @@ Layout, under `${XDG_STATE_HOME:-~/.local/state}/opencode/sessions/<id>/`
 | `session.json` | `session_id`, `repo_root`, `git_common_dir`, `base_ref`, `base_sha`, `branch`, `created_at` |
 | `claude/` | staged allowlisted copy of `~/.claude`, mounted read-only |
 | `work/` | the clone, mounted read-write at the same absolute path and used as the workdir |
+| `state/` | per-session OpenCode state mounted at `/home/agent/.local/state/opencode`; keeps concurrent containers from replacing each other's `service.json` |
 
 - The id is `<UTC yyyymmddTHHMMSS>-<6 hex digits>`. The branch is
   `opencode/<id>`. The lease `--session` value is the same id. Set

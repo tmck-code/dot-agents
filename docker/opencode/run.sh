@@ -347,7 +347,8 @@ cmd_sessions() {
 }
 
 # clean <session-id>. The agent uid owns the files it wrote, so the host user
-# cannot delete them. A one-shot container as the agent uid removes work/.
+# cannot delete them. A one-shot container as the agent uid removes work/ and
+# state/.
 cmd_clean() {
   local id="${1:-}" dir
   require_jq
@@ -365,11 +366,12 @@ cmd_clean() {
   # delete the entries it created.
   chmod 0777 "$dir"
   [[ ! -d "$dir/work" ]] || chmod 0777 "$dir/work"
+  [[ ! -d "$dir/state" ]] || chmod 0777 "$dir/state"
   docker run --rm \
     --user "$AGENT_UID:$AGENT_GID" --network none --cap-drop=ALL \
     --security-opt=no-new-privileges \
     -v "$dir:/session" \
-    --entrypoint rm "$IMAGE" -rf /session/work
+    --entrypoint rm "$IMAGE" -rf /session/work /session/state
   rm -rf "$dir"
   log_event session.clean ok "" "$REPO_ROOT" \
     "$(jq -nc --arg session_id "$id" '{session_id: $session_id}')"
@@ -609,7 +611,7 @@ EOF
 # agent. Report them with the command that removes them.
 check_volume_ownership() {
   local volume
-  for volume in opencode-data opencode-state opencode-cache opencode-audit; do
+  for volume in opencode-data opencode-cache opencode-audit; do
     docker volume inspect "$volume" >/dev/null 2>&1 || continue
     if ! docker run --rm --network none --cap-drop=ALL --security-opt=no-new-privileges \
         -v "$volume:/v" --entrypoint test "$IMAGE" -w /v >/dev/null 2>&1; then
@@ -668,6 +670,10 @@ create_session_workspace() {
   WORK_DIR="$SESSION_DIR/work"
   mkdir -m 0700 "$SESSION_DIR"
   mkdir -m 0777 "$WORK_DIR"
+  # Per-session state keeps OpenCode's service.json registration isolated, so
+  # concurrent containers do not replace each other's managed service and loop
+  # restarting it.
+  mkdir -m 0777 "$SESSION_DIR/state"
 
   origin_url="$(git -C "$REPO_ROOT" config --get remote.origin.url 2>/dev/null || true)"
   if [[ "$origin_url" == https://* ]]; then
@@ -1096,7 +1102,8 @@ fi
 # Skills are deployed to ~/.agents (read by OpenCode and DSH) and mirrored
 # into ~/.claude for Claude Code.
 # Config and plugins are read-only: a session may edit the repo, not its own
-# policy. State and cache go to dedicated volumes in safe mode.
+# policy. State is per session; data and cache go to dedicated volumes in safe
+# mode.
 if (( unsafe )); then
   docker_args+=(
     -v "$CLAUDE_DIR:/home/agent/.claude"
@@ -1110,7 +1117,7 @@ else
     -v "$SESSION_DIR/claude:/home/agent/.claude:ro"
     -v "$SESSION_DIR/opencode-config:/home/agent/.config/opencode:ro"
     -v "opencode-data:/home/agent/.local/share/opencode"
-    -v "opencode-state:/home/agent/.local/state/opencode"
+    -v "$SESSION_DIR/state:/home/agent/.local/state/opencode"
     -v "opencode-cache:/home/agent/.cache/opencode"
     -v "opencode-audit:/var/log/opencode"
   )
@@ -1249,7 +1256,7 @@ else
       -v "opencode-home-local:/home/agent/.local"
       -v "opencode-home-npm:/home/agent/.npm"
       -v "opencode-cache:/home/agent/.cache/opencode"
-      -v "opencode-state:/home/agent/.local/state/opencode"
+      -v "$SESSION_DIR/state:/home/agent/.local/state/opencode"
       -v "opencode-data:/home/agent/.local/share/opencode"
       -v "opencode-audit:/var/log/opencode"
     )
