@@ -114,6 +114,33 @@ for value in '--env FOO=bar' '-e FOO=bar' '--name hoi-test-args' '--env FOO=bar 
   [[ "$run_line" == *"$value"* ]] || fail "'$value' was not passed to docker run"
 done
 
+# --- --share mounts only the named paths read-only ----------------------------------
+printf 'zip placeholder\n' > "$repo/bundle.zip"
+chmod 0644 "$repo/bundle.zip"
+launch ./run.sh --share "$repo/bundle.zip" --shell -c true
+[[ $status -eq 0 ]] || { cat "$tmp/err" >&2; fail "--share exited $status, expected 0"; }
+grep -q -- "-v $repo/bundle.zip:$repo/bundle.zip:ro" "$tmp/log" \
+  || fail "--share did not mount the file read-only at the same path"
+grep -q "OPENCODE_SHARED_FILES=$repo/bundle.zip" "$tmp/log" \
+  || fail "--share did not list the path in OPENCODE_SHARED_FILES"
+
+launch ./run.sh --share="$repo/bundle.zip" --shell -c true
+[[ $status -eq 0 ]] || { cat "$tmp/err" >&2; fail "--share=VALUE exited $status, expected 0"; }
+grep -q -- "-v $repo/bundle.zip:$repo/bundle.zip:ro" "$tmp/log" \
+  || fail "--share=VALUE did not mount the file read-only"
+
+launch ./run.sh --share "$repo/missing.zip" --shell -c true
+[[ $status -eq 2 ]] || fail "--share missing exited $status, expected 2"
+[[ ! -s "$tmp/log" ]] || fail "--share missing reached docker: $(head -1 "$tmp/log")"
+
+printf 'private\n' > "$repo/secret.zip"
+chmod 0600 "$repo/secret.zip"
+launch ./run.sh --share "$repo/secret.zip" --shell -c true
+[[ $status -eq 1 ]] || fail "--share unreadable exited $status, expected 1"
+grep -q 'not readable by other users' "$tmp/err" \
+  || fail "--share unreadable gave no permission explanation"
+! grep -q 'secret.zip' "$tmp/log" || fail "--share unreadable started the container"
+
 # --- override path ------------------------------------------------------------------
 : > "$audit" 2>/dev/null || true
 launch env OPENCODE_DOCKER_ARGS='--network=host' OPENCODE_I_ACCEPT_UNSAFE=1 \

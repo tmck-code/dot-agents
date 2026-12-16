@@ -94,13 +94,23 @@ cd ~/dev/some-project
 ocs                  # start the safe stack + online lease, then run opencode2
 ocs --local          # or -l: use the optional local llama.cpp model instead
 ocs --shell          # bash in the same container setup
+ocs --share ./bundle.zip  # mount a host file read-only at the same path
 ocs run "summarise this repo"
 ocs --status         # show the safe-stack containers
 ocs --down           # stop the safe stack (--down --volumes wipes state)
 ```
 
-It mounts the git root of `$PWD` at the same absolute path inside the
-container. It starts the documented safe stack only if it is not already
+`ocs` checks the latest OpenCode CLI release before each launch. When it is
+newer than the version label on the local image, `ocs` rebuilds the image with
+`OPENCODE_VERSION=<latest>` before starting the stack. If the check fails
+(for example offline), it uses the existing image.
+
+`--share PATH` (repeatable) bind-mounts a host file or directory read-only at
+the same absolute path in the container and lists the paths in
+`OPENCODE_SHARED_FILES`. This is how to expose untracked files, such as a zip
+archive, to the safe-mode session clone.
+
+It starts the documented safe stack only if it is not already
 healthy, then approves a lease for an online model (`OPENCODE_MODEL`, default
 `litellm/deepseek-chat`) and launches. `--local` (`-l`) does the same for the
 profile-gated llama.cpp model. `REPO_ROOT=/path` overrides the mount; `--unsafe` is for trusted

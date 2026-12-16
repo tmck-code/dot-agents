@@ -81,6 +81,8 @@ ${BOLD}Wrapper options:${RESET}
   ${CYAN}--down${RESET}           stop the safe stack (pass ${CYAN}--volumes${RESET} to remove named volumes)
   ${CYAN}--unsafe${RESET}         legacy trust model, no stack, for trusted debugging
   ${CYAN}--shell${RESET}          bash prompt in the container instead of opencode2
+  ${CYAN}--share PATH${RESET}     mount a host file or directory read-only at the same path
+                   (repeatable; useful for untracked files in safe mode)
   ${CYAN}-h, --help${RESET}       show this help and run.sh options
 
 ${DIM}Other options that start with - (e.g. --read-only) are passed to run.sh.${RESET}
@@ -110,6 +112,38 @@ stack_healthy() {
 }
 
 compose=(docker compose -f "$docker_dir/stack/docker-compose.yml" --profile llama --profile tools)
+
+# Prints the latest OpenCode CLI version, or fails quietly when offline.
+latest_opencode_version() {
+  local json version
+  command -v curl >/dev/null 2>&1 || return 1
+  json="$(curl -fsSL --connect-timeout 2 --max-time 5 \
+    https://opencode.ai/update/api/latest/cli/npm 2>/dev/null)" || return 1
+  version="$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' <<<"$json" | head -n 1)"
+  [[ "$version" =~ ^[0-9]+(\.[0-9]+)*([-.][0-9A-Za-z.-]+)?$ ]] || return 1
+  printf '%s' "$version"
+}
+
+# version_gt A B: true when version A is newer than version B.
+version_gt() {
+  local a="${1#v}" b="${2#v}" a_main b_main a_pre b_pre x y i
+  local -a a_parts b_parts
+  a_main="${a%%-*}"
+  b_main="${b%%-*}"
+  if [[ "$a" == *-* ]]; then a_pre="${a#*-}"; else a_pre=""; fi
+  if [[ "$b" == *-* ]]; then b_pre="${b#*-}"; else b_pre=""; fi
+  IFS=. read -r -a a_parts <<<"$a_main"
+  IFS=. read -r -a b_parts <<<"$b_main"
+  for ((i = 0; i < ${#a_parts[@]} || i < ${#b_parts[@]}; i++)); do
+    x="${a_parts[i]:-0}"
+    y="${b_parts[i]:-0}"
+    if (( 10#$x > 10#$y )); then return 0; fi
+    if (( 10#$x < 10#$y )); then return 1; fi
+  done
+  if [[ -z "$a_pre" && -n "$b_pre" ]]; then return 0; fi
+  if [[ -n "$a_pre" && -z "$b_pre" ]]; then return 1; fi
+  [[ -n "$a_pre" && "$a_pre" > "$b_pre" ]]
+}
 
 # The safe stack (internal network, Squid, broker, LiteLLM) with an online-model
 # lease is the default. --local adds the optional llama.cpp profile and leases
@@ -145,6 +179,16 @@ while (( i < ${#args[@]} )); do
     --status) want_status=1 ;;
     -h|--help) want_help=1 ;;
     --shell) want_shell=1; pass_args+=("$arg") ;;
+    --share)
+      if (( i + 1 >= ${#args[@]} )); then
+        echo "error: --share needs a path" >&2
+        exit 2
+      fi
+      pass_args+=(--share "${args[i + 1]}")
+      i=$((i + 2))
+      continue
+      ;;
+    --share=*) pass_args+=("$arg") ;;
     --) pass_args+=("${args[@]:i}"); break ;;
     -*) pass_args+=("$arg") ;;
     *)
@@ -174,12 +218,34 @@ if (( ! want_shell && ! want_down && ! want_status && ! want_help )); then
   pass_args+=(--shell -c "$oc_cmd")
 fi
 
-# A missing image otherwise surfaces only after the stack and lease are ready.
+# A missing or outdated image otherwise surfaces only after the stack and lease
+# are ready. Check upstream before starting so a new release is applied first.
 if (( ! want_help && ! want_down && ! want_status )); then
   image="${IMAGE:-opencode-dev:local}"
+  latest=""
+  if latest="$(latest_opencode_version)"; then :; else latest=""; fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    echo "OpenCode image '$image' is missing; building it first..." >&2
-    make -C "$docker_dir" build
+    if [[ -n "$latest" ]]; then
+      echo "OpenCode image '$image' is missing; building it first (OpenCode $latest)..." >&2
+      make -C "$docker_dir" build OPENCODE_VERSION="$latest" IMAGE="$image"
+    else
+      echo "OpenCode image '$image' is missing; building it first..." >&2
+      make -C "$docker_dir" build IMAGE="$image"
+    fi
+  else
+    current="$(docker image inspect \
+      --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' \
+      "$image" 2>/dev/null || true)"
+    if [[ -z "$current" || "$current" == "<no value>" ]]; then
+      current="$(docker image inspect \
+        --format '{{ index .Config.Labels "dev.opencode.version" }}' \
+        "$image" 2>/dev/null || true)"
+    fi
+    if [[ -n "$latest" && -n "$current" && "$current" != "<no value>" ]] \
+      && version_gt "$latest" "$current"; then
+      echo "Updating OpenCode image '$image': $current -> $latest..." >&2
+      make -C "$docker_dir" build OPENCODE_VERSION="$latest" IMAGE="$image"
+    fi
   fi
 fi
 

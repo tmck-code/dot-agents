@@ -11,6 +11,7 @@
 #   ./run.sh --with-ssh          # mount ~/.ssh and forward the agent
 #   ./run.sh --with-gh           # mount ~/.config/gh read-only
 #   ./run.sh --read-only         # read-only rootfs with tmpfs and named volumes
+#   ./run.sh --share ./file.zip  # mount a host file/dir read-only at the same path
 #
 # Safe mode requires the local stack (Squid, broker, LiteLLM) to be healthy, a
 # lease token to exist and a Docker engine that isolates container uids from the
@@ -67,6 +68,7 @@ with_ssh=0
 with_gh=0
 read_only=0
 allow_rootful=0
+share_paths=()
 
 usage() {
   cat <<'EOF'
@@ -93,6 +95,8 @@ Options:
   --with-ssh       mount ~/.ssh read-only and forward SSH_AUTH_SOCK on Linux
   --with-gh        mount ~/.config/gh read-only
   --read-only      run the agent root filesystem read-only
+  --share PATH     mount a host file or directory read-only at the same
+                   absolute path (repeatable)
   -h, --help       show this help
 
 Safe mode (the default) attaches the container to the internal
@@ -180,6 +184,25 @@ resolve_repo_root() {
     exit 1
   fi
   REPO_ROOT="$(cd "$REPO_ROOT" && pwd -P)"
+}
+
+# Resolve --share paths against the caller's working directory and require that
+# every one exists. Prints the canonical path.
+resolve_share_path() {
+  local path="$1"
+  if [[ -z "$path" ]]; then
+    echo "error: --share needs a non-empty path" >&2
+    return 1
+  fi
+  if [[ ! -e "$path" ]]; then
+    echo "error: --share path does not exist: $path" >&2
+    return 1
+  fi
+  if command -v realpath >/dev/null 2>&1; then
+    realpath "$path"
+  else
+    python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$path"
+  fi
 }
 
 # Sets git_common to the absolute git common dir of REPO_ROOT, or "".
@@ -369,6 +392,18 @@ while [[ $# -gt 0 ]]; do
     --with-ssh) with_ssh=1; shift ;;
     --with-gh) with_gh=1; shift ;;
     --read-only) read_only=1; shift ;;
+    --share)
+      if [[ $# -lt 2 ]]; then
+        echo "error: --share needs a path" >&2
+        exit 2
+      fi
+      share_paths+=("$2")
+      shift 2
+      ;;
+    --share=*)
+      share_paths+=("${1#--share=}")
+      shift
+      ;;
     -h|--help) usage; exit 0 ;;
     --) shift; break ;;
     -*) break ;;
@@ -377,6 +412,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 resolve_repo_root
+
+if (( ${#share_paths[@]} > 0 )); then
+  resolved_share_paths=()
+  for share_path in "${share_paths[@]}"; do
+    resolved="$(resolve_share_path "$share_path")" || exit 2
+    resolved_share_paths+=("$resolved")
+  done
+  share_paths=("${resolved_share_paths[@]}")
+fi
 
 # Session id: also the lease --session name. Export it so approve_lease callers
 # (stack/online.sh, stack/llama.sh) and the container see the same value.
@@ -844,6 +888,9 @@ if (( ! unsafe )); then
   (( allow_rootful )) || check_isolation_backend
   check_volume_ownership
   check_other_readable "$git_common/objects" || exit 1
+  for share_path in "${share_paths[@]}"; do
+    check_other_readable "$share_path" || exit 1
+  done
   safe_preflight
   create_session_workspace
   stage_claude_dir "$SESSION_DIR/claude"
@@ -888,6 +935,15 @@ if [[ -n "$CONFIG_FILE" ]]; then
   else
     echo "warning: jq not found; local plugin paths in $CONFIG_FILE will not be mounted" >&2
   fi
+fi
+
+for share_path in "${share_paths[@]}"; do
+  docker_args+=(-v "$share_path:$share_path:ro")
+  printf 'Sharing (read-only): %s\n' "$share_path" >&2
+done
+if (( ${#share_paths[@]} > 0 )); then
+  share_list="$(printf '%s\n' "${share_paths[@]}")"
+  docker_args+=(--env "OPENCODE_SHARED_FILES=$share_list")
 fi
 
 if (( ${#extra_docker_args[@]} > 0 )); then
