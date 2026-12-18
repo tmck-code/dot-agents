@@ -16,6 +16,14 @@ Applies in every repo. Project `CLAUDE.md` files layer on top and win on conflic
 - Browser: select `browser_batch` in the first ToolSearch; batch steps, or pair two browser calls per message.
 - Files for the user to view or review (images, GIFs, HTML reports, PDFs, generated documents): always give the absolute `file:///...` URL (three slashes) in a code block, not just the path.
 
+## Deleting files
+
+Every agent, subagents included (pass down in briefs). Hooks block an `rm` outside the repo and deny any `rm` that Claude Code's safety check would hold.
+
+- Write `rm` as its own Bash call, with literal absolute paths: `rm -rf /abs/repo/build /abs/repo/dist`.
+- Targets sit below the repo root or in the session scratchpad.
+- When an `rm` is denied, rewrite it to this shape and retry at once; run the rest of the original command as a separate call.
+
 ## Tone and wording
 
 Plain, literal English. No idioms, metaphors or colloquial verbs ("bites", "dials", "punch", "breathes", "lands", "reads", "the word", "locus", "seam", "load bearing"); say the literal thing instead ("takes effect", "sets", "is applied", "is visible"). Name the concrete parameter, value or event rather than a figure of speech. If a term is domain jargon, define it the first time. Short sentences; one idea each.

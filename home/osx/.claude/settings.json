@@ -5,17 +5,31 @@
   },
   "permissions": {
     "deny": [
+      "Artifact",
       "AskUserQuestion",
       "DesignSync",
       "EndConversation",
       "EnterPlanMode",
-      "ExitPlanMode"
+      "ExitPlanMode",
+      "PushNotification",
+      "Workflow"
     ]
   },
   "model": "opus[1m]",
   "disableClaudeAiConnectors": true,
   "disableBundledSkills": true,
   "hooks": {
+    "PermissionRequest": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/rm-guard.py\""
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Bash",
@@ -157,7 +171,7 @@
       }
     ]
   },
-  "disableRemoteControl": false,
+  "disableRemoteControl": true,
   "disableArtifact": true,
   "statusLine": {
     "type": "command",
@@ -197,5 +211,10 @@
   "autoMemoryEnabled": false,
   "skipDangerousModePermissionPrompt": true,
   "remoteControlAtStartup": true,
-  "agentPushNotifEnabled": true
+  "agentPushNotifEnabled": true,
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "autoCompactWindow": 400000
+    }
+  }
 }
