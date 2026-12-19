@@ -7,7 +7,7 @@
 #   -t TIMEOUT  hard kill after this many seconds        (default 900)
 #   -s STALL    kill if the log stops growing for this   (default 120)
 #               many seconds while the process is alive
-#   -L          do not take the machine-wide gate lock (only for a gate the
+#   -L          do not take the per-checkout gate lock (only for a gate the
 #               caller knows is independent, e.g. a tsc-only check)
 #
 #   -b BASELINE an earlier OUTPUT_FILE.failed. OUTPUT_FILE.new lists the failing ids
@@ -16,8 +16,9 @@
 #               result itself): .failed and .new are written empty and the verdict says
 #               expected-fail=1. Exit code and .status are unchanged.
 #
-# Only one gate runs at a time per toolchain (rust or frontend; make -k sweeps are rust):
-# gate.sh takes flock on ${XDG_RUNTIME_DIR:-/tmp}/claude-gate-<kind>.lock and WAITS for it, logging
+# Only one gate runs at a time per toolchain in each checkout (git toplevel; rust or
+# frontend; make -k sweeps are rust): separate checkouts run in parallel. gate.sh takes
+# flock on ${XDG_RUNTIME_DIR:-/tmp}/claude-gate-<kind>-<checkout-hash>.lock and WAITS for it, logging
 # "[waiting for another gate: held by ...]" every 30 s. TIMEOUT and STALL start
 # only once the lock is held. The command runs under nice -n 10 / ionice -c3
 # when those exist.
@@ -97,7 +98,10 @@ if [ "$NOLOCK" -eq 0 ] && command -v flock > /dev/null; then
     esac
   done <<< "$CMD_TOKENS"
   KIND=rust; [ "$_fe" -eq 1 ] && [ "$_rs" -eq 0 ] && KIND=frontend
-  LOCK=${XDG_RUNTIME_DIR:-/tmp}/claude-gate-$KIND.lock
+  # One lock per checkout: separate checkouts have separate build dirs and run in parallel.
+  _root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+  _rkey=$(printf %s "$_root" | cksum | cut -d' ' -f1)
+  LOCK=${XDG_RUNTIME_DIR:-/tmp}/claude-gate-$KIND-$_rkey.lock
   exec 9> "$LOCK"
   WAIT_START=$(date +%s)
   while ! flock -n 9; do

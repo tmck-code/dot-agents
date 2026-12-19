@@ -57,7 +57,7 @@ Route: subagents absorb noise, you absorb verdicts. Delegate gates, multi-file d
 
 ## Gates
 
-Run as `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/scripts/gate.sh" [-t secs] [-s secs] .scratch/<shelf>/gate-<name>.log <cmd>`. Main thread: `run_in_background`; act on the notification. Subagents: foreground (no `run_in_background`, Bash `timeout: 600000` so a queued gate is not moved to the background), never poll `<log>.status`, never end a turn with a gate running, and one gate at a time across workers (gate.sh holds a machine-wide lock; a queued gate logs `waiting for another gate`).
+Run as `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/scripts/gate.sh" [-t secs] [-s secs] .scratch/<shelf>/gate-<name>.log <cmd>`. Main thread: `run_in_background`; act on the notification. Subagents: foreground (no `run_in_background`, Bash `timeout: 600000` so a queued gate is not moved to the background), never poll `<log>.status`, never end a turn with a gate running, and one gate at a time per checkout (gate.sh holds one lock per toolchain and git checkout, so separate worktrees run in parallel; a queued gate logs `waiting for another gate`).
 
 - Subagent briefs: pass the foreground rule down; a worker that backgrounds a gate ends its turn, its orchestrator stops, and the result is lost.
 - Verdict: `<log>.status`. Failing tests: `<log>.failed`; with `-b <baseline>`, the new ones are in `<log>.new`. Other views: `grep` the log.
