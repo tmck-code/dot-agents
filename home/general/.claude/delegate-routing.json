@@ -3,7 +3,7 @@
     {
       "tool": "Bash",
       "kind": "bashRead",
-      "maxLines": 100,
+      "maxLines": 300,
       "maxBytes": 20000,
       "action": "deny",
       "appliesTo": [
@@ -40,11 +40,11 @@
     },
     {
       "tool": "Read",
-      "maxLines": 100,
+      "maxLines": 300,
       "maxBytes": 20000,
       "action": "deny",
       "agent": "Explore",
-      "hint": "this read pulls a large file onto the main thread (>=100 lines or >=20KB), which fills the context window with raw source. A subagent can read-and-summarise it and hand back just the conclusion; a targeted read (pass offset/limit) of the specific lines you need is fine inline",
+      "hint": "this read pulls a large file onto the main thread (>=300 lines or >=20KB), which fills the context window with raw source. A subagent can read-and-summarise it and hand back just the conclusion; a targeted read (pass offset/limit) of the specific lines you need is fine inline",
       "appliesTo": [
         "main",
         "orchestrator",

@@ -8,7 +8,7 @@ a routing table, inject a non-blocking reminder (or, for rules with
 This hook is one part of a set of files that keep agent context windows small
 (paths relative to $CLAUDE_CONFIG_DIR, default ~/.claude):
   - Delegation routing (this file + delegate-routing.json): nudge test/lint
-    runs and wide searches to subagents, deny whole-file reads >= 100 lines or
+    runs and wide searches to subagents, deny whole-file reads >= 300 lines or
     20 KB, cap orchestrator call counts, deny orchestrator code writes.
   - Subagent reports on disk: hooks/subagent-report-capture.py (SubagentStop)
     writes each subagent's final message to a scratch file;
@@ -48,8 +48,8 @@ Table schema:
   { "rules": [
       { "tool": "Bash", "match": "<regex>", "agent": "<name?>", "hint": "...",
         "action": "nudge|deny", "appliesTo": ["main"] },
-      { "tool": "Read", "maxLines": 100, "maxBytes": 20000, "action": "deny", ... },
-      { "tool": "Bash", "kind": "bashRead", "maxLines": 100, "maxBytes": 20000,
+      { "tool": "Read", "maxLines": 300, "maxBytes": 20000, "action": "deny", ... },
+      { "tool": "Bash", "kind": "bashRead", "maxLines": 300, "maxBytes": 20000,
         "action": "deny", ... },
       { "kind": "callBudget", "appliesTo": [...], "maxCalls": 30,
         "hint": "... {count} ..." },
