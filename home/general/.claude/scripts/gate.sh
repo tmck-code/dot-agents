@@ -4,11 +4,12 @@
 #
 #   gate.sh [-t TIMEOUT] [-s STALL] [-L] [-b BASELINE] [-x] OUTPUT_FILE COMMAND [ARGS...]
 #
-#   -t TIMEOUT  hard kill after this many seconds        (default 900)
+#   -t TIMEOUT  hard kill after this many seconds        (default 540, below the
+#               600 s harness shell timeout; pass a larger value for long builds)
 #   -s STALL    kill if the log stops growing for this   (default 120)
 #               many seconds while the process is alive
-#   -L          do not take the per-checkout gate lock (only for a gate the
-#               caller knows is independent, e.g. a tsc-only check)
+#   -L          do not take the per-checkout gate lock or admission slot (only for
+#               a gate the caller knows is independent, e.g. a tsc-only check)
 #
 #   -b BASELINE an earlier OUTPUT_FILE.failed. OUTPUT_FILE.new lists the failing ids
 #               that are not in BASELINE. A missing BASELINE warns and counts as empty.
@@ -16,16 +17,21 @@
 #               result itself): .failed and .new are written empty and the verdict says
 #               expected-fail=1. Exit code and .status are unchanged.
 #
-# Only one gate runs at a time per toolchain in each checkout (git toplevel; rust or
-# frontend; make -k sweeps are rust): separate checkouts run in parallel. gate.sh takes
-# flock on ${XDG_RUNTIME_DIR:-/tmp}/claude-gate-<kind>-<checkout-hash>.lock and WAITS for it, logging
-# "[waiting for another gate: held by ...]" every 30 s. TIMEOUT and STALL start
-# only once the lock is held. The command runs under nice -n 10 / ionice -c3
-# when those exist.
+# Only one gate runs at a time per toolchain/target volume in each checkout (git
+# toplevel; rust or frontend; make -k sweeps are rust): separate checkouts run in
+# parallel. gate.sh takes flock on ${XDG_RUNTIME_DIR:-/tmp}/claude-gate-<kind>-<key>.lock
+# and WAITS for it, logging "[waiting for another gate: held by ...]" every 30 s.
+# In repos with a `test-fast` target (audiovis), heavy Rust gates (broad test /
+# full-sweep commands without RK=) also take one of GATE_HEAVY_SLOTS (default 2)
+# machine-wide admission slots, logging queue position and wait time; scoped and
+# frontend gates bypass the slot pool and keep only their per-checkout lock.
+# TIMEOUT and STALL start once the locks are held. The command runs under
+# nice -n 10 / ionice -c3 when those exist.
 #
 # Writes:  OUTPUT_FILE          full combined stdout+stderr, unfiltered, each
 #                               line prefixed "[HH:MM:SS +MM:SS] " (wall, elapsed)
-#          OUTPUT_FILE.status   one line: exit=<code> reason=<why> secs=<n> lockwait=<secs>
+#          OUTPUT_FILE.status   one line: exit=<code> reason=<why> secs=<n>
+#                               lockwait=<total wait secs> slotwait=<admission secs>
 #          OUTPUT_FILE.failed   one failing test id per line, sorted, unique, without the
 #                               time prefix; empty if none. Parsed from cargo test, nextest,
 #                               pytest, vitest and playwright lines.
@@ -38,7 +44,7 @@
 
 set -uo pipefail
 
-TIMEOUT=900
+TIMEOUT=540
 STALL=120
 NOLOCK=0
 BASELINE=
@@ -86,21 +92,45 @@ mkdir -p "$(dirname "$OUT")"
 : > "$OUT"
 rm -f "$OUT.status" "$OUT.failed" "$OUT.new"
 
-# Per-toolchain lock (rust|frontend): one gate at a time per toolchain. Wait (never fail); the log shows we are queued.
+# Per-toolchain/target-volume lock (rust|frontend): one gate at a time per target
+# volume; wait (never fail) and log queue progress. Followed by the heavy-gate
+# admission slot pool in audiovis.
 LOCKWAIT=0
+SLOTWAIT=0
+SLOT_INDEX=
+QMARK=
+cleanup_queue() { if [ -n "${QMARK:-}" ]; then rm -f "$QMARK"; fi; }
+trap cleanup_queue EXIT
 if [ "$NOLOCK" -eq 0 ] && command -v flock > /dev/null; then
   # One lock per toolchain: "frontend" only if the command has frontend tokens and no rust tokens.
   _fe=0 _rs=0
+  _heavy_candidate=0
+  _scoped=0
   while IFS= read -r _t; do
     case $_t in
       check-ui|test-ui|build-ui-deps|frontend-run|npm) _fe=1 ;;
-      lint|typecheck|test|test-fast|check-sync|gen|cargo|rust-run|build-rust-dev) _rs=1 ;;
+      lint|typecheck|test|test-fast|test-calib|test-slowest|goldens-update|check-sync|gen|cargo|rust-run|build-rust-dev|nextest) _rs=1 ;;
+    esac
+    case $_t in
+      test|test-fast|test-calib|test-slowest|goldens-update|check) _heavy_candidate=1 ;;
+      RK=*|K=*) _scoped=1 ;;
     esac
   done <<< "$CMD_TOKENS"
   KIND=rust; [ "$_fe" -eq 1 ] && [ "$_rs" -eq 0 ] && KIND=frontend
-  # One lock per checkout: separate checkouts have separate build dirs and run in parallel.
+  # Heavy admission applies only in audit/audiovis-style repos (same test-fast probe
+  # as the guardrail) and only to unscoped Rust test/full-sweep gates.
+  HEAVY=0
+  if [ "$KIND" = rust ] && [ "$_heavy_candidate" -eq 1 ] && [ "$_scoped" -eq 0 ] && grep -qs "^test-fast:" Makefile; then
+    HEAVY=1
+  fi
+  # Lock by target volume (falls back to the checkout root, i.e. one writer per
+  # worktree): separate checkouts run in parallel unless they share a volume.
   _root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-  _rkey=$(printf %s "$_root" | cksum | cut -d' ' -f1)
+  case $KIND in
+    rust) _lock_id="${RUST_TARGET_VOL:-$_root}" ;;
+    frontend) _lock_id="${FRONTEND_NODE_MODULES_VOL:-$_root}" ;;
+  esac
+  _rkey=$(printf %s "$_lock_id" | cksum | cut -d' ' -f1)
   LOCK=${XDG_RUNTIME_DIR:-/tmp}/claude-gate-$KIND-$_rkey.lock
   exec 9> "$LOCK"
   WAIT_START=$(date +%s)
@@ -110,6 +140,44 @@ if [ "$NOLOCK" -eq 0 ] && command -v flock > /dev/null; then
   done
   LOCKWAIT=$(( $(date +%s) - WAIT_START ))
   printf 'pid=%s since %s cmd=%s' "$$" "$(date +%T)" "$*" > "$LOCK.info"
+
+  if [ "$HEAVY" -eq 1 ]; then
+    SLOTS=${GATE_HEAVY_SLOTS:-2}
+    case $SLOTS in ''|*[!0-9]*|0) SLOTS=2 ;; esac
+    QDIR=${XDG_RUNTIME_DIR:-/tmp}/claude-gate-queue
+    mkdir -p "$QDIR"
+    WAIT_START=$(date +%s)
+    next_log=$WAIT_START
+    QMARK="$QDIR/heavy-$(date +%s%N)-$$"
+    : > "$QMARK"
+    while :; do
+      i=1
+      while [ "$i" -le "$SLOTS" ]; do
+        exec 8>> "$QDIR/heavy-slot-$i.lock"
+        if flock -n 8; then
+          SLOT_INDEX=$i
+          break 2
+        fi
+        exec 8>&-
+        i=$((i + 1))
+      done
+      now=$(date +%s)
+      if [ "$now" -ge "$next_log" ]; then
+        pos=1
+        for f in $(ls "$QDIR"/heavy-* 2>/dev/null | sort); do
+          case $f in *"/heavy-slot-"*) continue ;; esac
+          [ "$f" = "$QMARK" ] && break
+          pos=$((pos + 1))
+        done
+        printf '[%(%T)T] [waiting for another gate: %s heavy slot(s), queued #%s, waited %ss]\n' -1 "$SLOTS" "$pos" $((now - WAIT_START)) >> "$OUT"
+        next_log=$((now + 30))
+      fi
+      sleep 2
+    done
+    rm -f "$QMARK"; QMARK=
+    SLOTWAIT=$(( $(date +%s) - WAIT_START ))
+    printf ' slot=%s' "$SLOT_INDEX" >> "$LOCK.info"
+  fi
 fi
 
 START=$(date +%s)
@@ -125,7 +193,7 @@ stamp() {
 }
 
 FIFO=$(mktemp -u "${TMPDIR:-/tmp}/gate.XXXXXX"); mkfifo "$FIFO"
-stamp < "$FIFO" >> "$OUT" 9>&- &
+stamp < "$FIFO" >> "$OUT" 8>&- 9>&- &
 STAMP=$!
 # Line-buffer the child where possible so stamps reflect emit time, not flush time.
 export PYTHONUNBUFFERED=1
@@ -134,7 +202,7 @@ if command -v ionice > /dev/null; then set -- ionice -c3 "$@"; fi
 if command -v nice > /dev/null; then set -- nice -n 10 "$@"; fi
 # Close the lock fd in the child: only gate.sh holds the lock, so a daemon the
 # command leaves running cannot keep it held after the gate ends.
-setsid "$@" > "$FIFO" 2>&1 < /dev/null 9>&- &
+setsid "$@" > "$FIFO" 2>&1 < /dev/null 8>&- 9>&- &
 PID=$!
 REASON=exit
 
@@ -160,7 +228,7 @@ SECS=$(( $(date +%s) - START ))
 CRASH=$(grep -nE 'node down|worker .* crashed|Segmentation fault|Error 137|Killed|OOM|MemoryError|INTERNALERROR|Traceback \(most recent call last\)' "$OUT" | head -5)
 [ "$CODE" -eq 0 ] && [ -n "$CRASH" ] && REASON=crash-in-log
 
-echo "exit=$CODE reason=$REASON secs=$SECS lockwait=$LOCKWAIT" > "$OUT.status"
+echo "exit=$CODE reason=$REASON secs=$SECS lockwait=$((LOCKWAIT + SLOTWAIT)) slotwait=$SLOTWAIT" > "$OUT.status"
 
 # Failing test ids: stable (no durations or counters), sorted, unique. Empty for -x.
 extract_failed() {
@@ -208,7 +276,7 @@ EXTRA=
 [ "$EXPECT_FAIL" -eq 1 ] && EXTRA=" expected-fail=1"
 [ -f "$OUT.new" ] && [ "$EXPECT_FAIL" -eq 0 ] && EXTRA=" new=$(wc -l < "$OUT.new")"
 {
-  echo "=== gate: exit=$CODE reason=$REASON secs=${SECS}s log=$OUT failed=$(wc -l < "$OUT.failed")$EXTRA"
+  echo "=== gate: exit=$CODE reason=$REASON secs=${SECS}s wait=$((LOCKWAIT + SLOTWAIT))s log=$OUT failed=$(wc -l < "$OUT.failed")$EXTRA"
   [ -n "$CRASH" ] && { echo "--- crash signatures:"; echo "$CRASH"; }
   echo "--- summary lines:"
   grep -nE '\] (FAILED|ERROR) |[0-9]+ (passed|failed|errors?)|\] Tests:|\] Test Suites:|✓|✗|FAIL |PASS ' "$OUT" | tail -25

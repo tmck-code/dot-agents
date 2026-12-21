@@ -48,12 +48,15 @@ other agents.
 - Never run the full suite unless the brief makes you the verifier. As verifier,
   run it once as one combined command. Report failures and crash status verbatim.
 - Run every gate as `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/scripts/gate.sh" <log> <cmd>` in the **foreground**:
-  no `run_in_background`, and set the Bash `timeout` to `600000`. The gate may
-  queue behind another gate's lock first; a shorter timeout moves it to the
-  background and the result is lost.
+  no `run_in_background`, and set the Bash `timeout` to `600000`. `gate.sh` defaults to
+  `-t 540`, so it exits with a `.status` before the harness timeout; if you pass a larger
+  `-t`, raise the Bash timeout above it. The gate may queue behind another gate's lock or
+  a heavy-slot admission queue first; a shorter timeout moves it to the background and
+  the result is lost.
 - If a gate is moved to the background anyway, end your turn and act on the
   completion notification.
-- Never poll. No `sleep`, no `until [ -f <log>.status ]` loops, no timer loops.
+- Never poll. No `sleep`, no `until [ -f <log>.status ]` loops, no timer loops; act on
+  the gate's exit status (or the completion notification).
 
 ## Fix blocks
 

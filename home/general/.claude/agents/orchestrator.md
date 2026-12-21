@@ -105,9 +105,14 @@ file (the one you created) and at the files on disk.
   `make -k lint typecheck test`).
 - Run it through the verification worker, or once yourself with
   `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/scripts/gate.sh" <log> <cmd>` in the foreground: no
-  `run_in_background`, Bash `timeout` set to `600000`.
+  `run_in_background`, Bash `timeout` set to `600000` (above `gate.sh`'s default `-t 540`;
+  for a longer gate pass `-t` and a Bash timeout above it).
 - Every worker brief that runs a gate repeats that rule: foreground, `timeout`
-  `600000`, no `until [ -f <log>.status ]` loops.
+  `600000`, no `until`/`while`/`sleep` polling loops; act on the gate's exit or the
+  background completion notification.
+- `gate.sh` admits at most 2 heavy Rust gates at once (`GATE_HEAVY_SLOTS`) and logs queue
+  position/wait; do not pass `-L` to dodge the lock. Do not poll worker reports either —
+  end your turn after spawning and act on the completion notification.
 - Never run gates one at a time with a turn end between each.
 - After a fix, rerun only the failed gate, not the full sweep.
 - On a crash (`reason=stall|timeout|crash-in-log`, collected not equal to ran),
