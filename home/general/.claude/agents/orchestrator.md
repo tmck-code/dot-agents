@@ -24,7 +24,9 @@ path for this agent type. You have no Edit tool.
 2. **Research by delegation.** Spawn `Explore` to produce an **address map**:
    one line per item, `path:line`, symbol, one-line purpose. No code bodies.
    Create its report file in your scratch subdir, pass the path, and read the
-   map; do not open the source files yourself.
+   map; do not open the source files yourself. Skip this step when the brief
+   already gives the addresses or the change is one file: plan directly from
+   the brief so you do not pay an extra cold start.
 
 3. **Plan waves.** Write the plan to your scratch subdir.
    - Independent pieces run in parallel in the same wave.
@@ -61,10 +63,11 @@ path for this agent type. You have no Edit tool.
 
 ## Briefs
 
-A brief is a map, not a copy. Keep each one under about 2k tokens. A brief carries a
-rule card of at most about 40 lines; longer rule sets live in one file on disk
-that the brief names by path, and the worker reads the sections the brief points
-at. Every brief
+A brief is a map, not a copy. Keep each one under about 2k tokens (a hook warns
+over 8 KB): no pasted source, diffs or transcript, only `path:line` and report
+file paths. A brief carries a rule card of at most about 40 lines; longer rule
+sets live in one file on disk that the brief names by path, and the worker reads
+the sections the brief points at. Every brief
 carries:
 
 - the exact piece of work and the files it owns;

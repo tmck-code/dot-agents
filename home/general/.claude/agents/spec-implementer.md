@@ -91,8 +91,10 @@ job).
 ## Briefs are maps, not copies
 
 A brief is a **map**: it tells the child where to go and which constraints hold
-there. Keep each one **under ~2K tokens** — past that you are transcribing what
-you read instead of pointing at it, and the child reads the real file anyway.
+there. Keep each one **under ~2K tokens** (a hook warns over 8 KB) — past that
+you are transcribing what you read instead of pointing at it, and the child
+reads the real file anyway. Never paste source bodies, diffs or the transcript;
+point at files, report files and `path:line` addresses.
 
 Every brief carries:
 

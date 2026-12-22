@@ -138,8 +138,8 @@ All paths are under `$CLAUDE_CONFIG_DIR`.
 | `PreToolUse` (Bash) | `hooks/ban-host-npm.py` | Blocks host `npm`; dependency mutations are run in Docker via `npm-in-docker.py`. |
 | `PreToolUse` (Bash) | `hooks/no-long-sleep.py` | Blocks a foreground `sleep` of 30s or more. |
 | `PreToolUse` (Bash) | `hooks/subagent-git-tree-guard.py` | Blocks tree-global git subcommands from subagents in the primary worktree. |
-| `PreToolUse` (Bash/Edit/Write/Read/Grep/Glob) | `hooks/nudge-delegate.py` | Applies `delegate-routing.json`: nudges or denies heavy inline work. |
-| `PreToolUse` (Agent/Task) | `hooks/subagent-file-handoff.py` | Reminds the parent to create the subagent's report file and to enforce sole-writer. |
+| `PreToolUse` (Bash/Edit/Write/Read/Grep/Glob) | `hooks/nudge-delegate.py` | Applies `delegate-routing.json`: nudges or denies heavy inline work, and flags repeated identical denials. |
+| `PreToolUse` (Agent/Task/SendMessage) | `hooks/subagent-file-handoff.py` | Reminds the parent to create the subagent's report file and enforce sole-writer, warns on briefs over 8 KB, denies `fork`, and warns on `SendMessage` resumes. |
 | `PostToolUse` (Edit/Write) | `hooks/same-file-write-audit.py` | Warns when the same file is written repeatedly by different agents. |
 | `PostToolUse` (Agent/Task/TaskOutput/SendMessage) | `hooks/subagent-report-announce.py` | Announces the path of a captured subagent report. |
 | `SubagentStop` | `hooks/subagent-report-capture.py` | Fallback: saves a subagent's final message when it wrote no report file. |

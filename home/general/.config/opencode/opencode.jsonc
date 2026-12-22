@@ -1,6 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "ollama/qwen3.5:4b",
+  "model": "deepseek/deepseek-flash",
   "provider": {
     "ollama": {
       "models": {
@@ -15,5 +15,21 @@
   },
   "experimental": {
     "subagent_depth": 2
+  },
+  "mcp": {
+    "servers": {
+      "browse": {
+        "type": "local",
+        "command": [
+          "/home/freman/.local/bin/browse",
+          "mcp"
+        ],
+        "cwd": "/home/freman",
+        "pool": true,
+        "environment": {
+          "OPENCODE_BROWSER_RUNTIME": "auto-update"
+        }
+      }
+    }
   }
 }
