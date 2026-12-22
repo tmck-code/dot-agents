@@ -87,10 +87,7 @@ SIZE_SKIP_SUFFIXES = frozenset({
     '.pdf', '.ipynb',
 })
 
-SIZE_TAIL = (
-    'Delegate this to a subagent that reads and summarises it, rather '
-    'than pulling the whole file onto the main thread.'
-)
+SIZE_TAIL = ''
 GENERIC_TAIL = 'Delegate this to a subagent instead.'
 
 SEGMENT_OPERATORS = frozenset({';', ';;', '&&', '||', '&'})
@@ -396,9 +393,17 @@ def bump_counter(data: dict) -> int:
 
 # --- output --------------------------------------------------------------------
 
+def human_bytes(n: int) -> str:
+    return f'{n / 1024:.1f} KB' if n >= 1024 else f'{n} B'
+
+
 def render_deny(nudge: str, agent: str, tail: str) -> str:
-    target = f' Hand it to the `{agent}` subagent.' if agent else ''
-    return f'Blocked by context-discipline policy: {nudge}.{target} {tail}'
+    parts = [f'Blocked by context-discipline policy: {nudge}']
+    if agent:
+        parts.append(f'Hand it to `{agent}` if you need a multi-file sweep.')
+    if tail:
+        parts.append(tail)
+    return ' '.join(parts).replace('..', '.')
 
 
 def render_nudge(nudge: str, agent: str) -> str:
@@ -450,11 +455,11 @@ def check_rule(rule: dict, tool_name: str, tool_input: dict, cwd: Path):
         if not (_over(rule.get('maxLines'), n_lines) or _over(rule.get('maxBytes'), n_bytes)):
             return None
         names = ', '.join(str(p) for p in paths)
-        detail = f'this command prints {n_lines} lines / {n_bytes} bytes from {names}'
+        detail = f'this command prints {n_lines} lines ({human_bytes(n_bytes)}) from {names}'
         hint = rule.get(
             'hint',
-            'grep for the symbol you need and read a line range, or delegate it',
-        )
+            "Read a bounded slice (`sed -n '1,80p' <file> | head -c 4096`) or delegate a multi-file sweep",
+        ).replace('<file>', str(paths[0]))
         nudge = f'{detail}. {hint}'
     # Size-gated Read rule: fire if EITHER arm is exceeded (OR).
     elif tool_name == 'Read' and ('maxLines' in rule or 'maxBytes' in rule):
@@ -464,11 +469,16 @@ def check_rule(rule: dict, tool_name: str, tool_input: dict, cwd: Path):
         read_lines, read_bytes = size
         if not (_over(rule.get('maxLines'), read_lines) or _over(rule.get('maxBytes'), read_bytes)):
             return None
-        nudge = rule.get(
-            'hint',
-            f'this read pulls {read_lines} lines / {read_bytes} bytes onto '
-            'the main thread',
+        path = tool_input.get('file_path', '')
+        detail = (
+            f'this read pulls {read_lines} lines ({human_bytes(read_bytes)}) from '
+            f'{path}'
         )
+        hint = rule.get(
+            'hint',
+            'Use Read with offset/limit (about 80 lines) or `sed -n \'START,ENDp\' <file> | head -c 4096`',
+        ).replace('<file>', path)
+        nudge = f'{detail}. {hint}'
     else:
         # Regex-matched Bash/Edit/Write rule.
         subject = subject_for(tool_name, tool_input)

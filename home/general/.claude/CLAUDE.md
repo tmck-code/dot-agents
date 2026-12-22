@@ -40,8 +40,9 @@ Route: subagents absorb noise, you absorb verdicts. Delegate gates, multi-file d
 
 - 1-2 files at a known location: one `worker`.
 - More than one worker, more than ~3 files, or a check-and-fix loop: one `orchestrator` (OpenSpec changes: `spec-author`/`spec-implementer`). It researches, plans and starts workers; it does not edit code.
-- Follow-ups: start a new agent whose brief points at the previous report file and the files on disk. Do not `SendMessage` a finished agent with a large context.
-- Never use `subagent_type: "fork"` for implementation work.
+- Follow-ups: reuse a live worker via `SendMessage` for a small correction on the same ownership; if it has finished or its context is already large, start a new agent whose brief points at the previous report file and the files on disk. Never `SendMessage` a finished agent with a large context.
+- Spawn economy: a fresh child starts cold — about 47k cache-write tokens for `Explore`, 59k for `worker`, 119–145k for `orchestrator`/`spec-implementer`. Batch related searches into one `Explore` brief, reuse a live worker for a small follow-up, and run a scoped gate inline behind `gate.sh` instead of spawning a worker just to run one.
+- Never use `subagent_type: "fork"` for implementation work: it runs the parent model (ignoring `model` overrides) and replays the parent context.
 
 ## Subagents (pass down in briefs)
 
@@ -52,6 +53,7 @@ Route: subagents absorb noise, you absorb verdicts. Delegate gates, multi-file d
 
 ## Subagent hygiene
 
+- Output cap: keep tool output under 4 KB. Use Read `offset`/`limit`, pipe long output through `head`/`tail`, redirect full logs to `.scratch/` and grep them; hooks deny larger slices and opencode truncates at 4 KB.
 - Subagents must never sleep on long polls or wait for notices or children that weren't explicitly spawned. Poll with short timeouts and report back if stalled.
 - Do not add probe loops in hot generation paths.
 

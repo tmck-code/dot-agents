@@ -92,6 +92,24 @@ mkdir -p "$(dirname "$OUT")"
 : > "$OUT"
 rm -f "$OUT.status" "$OUT.failed" "$OUT.new"
 
+# Stamp fast-path (repo opt-in): when every stamped make target in this command
+# would skip on its content-hash stamp, return a synthetic green WITHOUT taking
+# the target-volume lock. ops/scripts/gate-preflight.sh is conservative: any
+# unknown target/option returns 1 and the normal locked path runs.
+PREFLIGHT="$(git rev-parse --show-toplevel 2>/dev/null || true)/ops/scripts/gate-preflight.sh"
+if [ "$EXPECT_FAIL" -eq 0 ] && [ -f "$PREFLIGHT" ] && [ "${FORCE:-}" != 1 ] && bash "$PREFLIGHT" "$@"; then
+  printf '[preflight] all stamped targets unchanged since last green run — skipping without the lock\n' >> "$OUT"
+  : > "$OUT.failed"
+  [ -n "$BASELINE" ] && : > "$OUT.new"
+  echo "exit=0 reason=exit secs=0 lockwait=0 slotwait=0" > "$OUT.status"
+  {
+    echo "=== gate: exit=0 reason=exit secs=0s wait=0s log=$OUT failed=0"
+    echo "--- preflight skip: all stamped targets unchanged since last green run (no lock taken)"
+    echo "=== full log: $OUT (grep it; do NOT rerun to re-filter)"
+  } >&2
+  exit 0
+fi
+
 # Per-toolchain/target-volume lock (rust|frontend): one gate at a time per target
 # volume; wait (never fail) and log queue progress. Followed by the heavy-gate
 # admission slot pool in audiovis.

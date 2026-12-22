@@ -53,8 +53,9 @@ def main() -> int:
         return 0
     print(
         f'BLOCKED: foreground `sleep {secs:g}s` (limit {LIMIT_SECS}s). '
-        'To wait for a gate, run it with `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/scripts/gate.sh"` and run_in_background, '
-        'then end your turn: the completion notification re-invokes you. '
+        'For a gate, run `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/scripts/gate.sh" -t 600 .scratch/<shelf>/gate-<name>.log <cmd>` '
+        'with Bash run_in_background=true, then end your turn; the completion notification re-invokes you. '
+        'Never poll the .status file with sleep/until; read it once when notified. '
         'To wait on a file or condition, use the Monitor tool with an until-loop.',
         file=sys.stderr,
     )

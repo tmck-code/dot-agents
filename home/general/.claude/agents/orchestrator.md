@@ -79,8 +79,8 @@ carries:
   scratch subdir: `.scratch/<shelf>/<your-agent-name>/`.
 - Git: path-scoped reads only (`git diff <ref> -- <paths>`,
   `git show <ref>:<path>`). Undo by rewriting the file. No tree-level git.
-- Read discipline: for a file over about 300 lines, Grep for the symbol and Read
-  only the enclosing range (offset/limit). Never repeat an identical Read. No
+- Read discipline: keep each tool result under 4 KB: Grep for the symbol and Read
+  only the enclosing range (offset/limit, about 80 lines). Never repeat an identical Read. No
   verification read after an Edit.
 - Gate cadence: run only scoped gates while iterating (the test file you touch,
   plus lint/typecheck at most once per batch). Fix everything you know about,

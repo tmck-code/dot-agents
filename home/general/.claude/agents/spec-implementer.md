@@ -109,8 +109,8 @@ proves insufficient.
 
 ## Read discipline (for you and every child)
 
-For any file over ~300 lines, don't Read from the top: Grep for the symbol you
-need and Read only the enclosing range (offset/limit). Whole-file reads are for
+Keep each read under 4 KB (about 80 lines): Grep for the symbol and Read only the
+enclosing range (offset/limit). Whole-file reads are for
 small files, and the one orientation pass per file belongs to the child that owns
 it. Pass this rule down in every brief.
 
