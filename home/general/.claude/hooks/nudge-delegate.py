@@ -13,8 +13,9 @@ This hook is one part of a set of files that keep agent context windows small
   - Subagent reports on disk: hooks/subagent-report-capture.py (SubagentStop)
     writes each subagent's final message to a scratch file;
     hooks/subagent-report-announce.py (PostToolUse) gives the parent the path;
-    hooks/subagent-file-handoff.py (PreToolUse Agent|Task) reminds the spawner
-    to read that file and to keep one writer per file.
+    hooks/subagent-file-handoff.py (PreToolUse Agent|Task|SendMessage) reminds
+    the spawner to read that file, keep one writer per file, keep briefs small,
+    and not fork or resume a finished agent.
   - Agent definitions (agents/): orchestrator plans and starts workers but
     does not edit; worker edits only its named files, greps before reading,
     reads ranges; Explore returns file:line conclusions.
@@ -68,8 +69,11 @@ Table schema:
     the hint is replaced by the count. It never stops other rules being checked.
   - "agent" is optional - when set, the message names it.
   - When several rules fire on one call, a deny wins and messages are combined.
+  - A repeated identical denied call adds a retry warning; state lives under
+    $CLAUDE_CONFIG_DIR/hooks/state/denied-<session>-<agent>.json.
 '''
 import glob
+import hashlib
 import json
 import os
 import re
@@ -391,6 +395,37 @@ def bump_counter(data: dict) -> int:
     return count
 
 
+def denial_state_path(session_id: str, agent_id: str) -> Path:
+    safe = lambda v: re.sub(r'[^\w.-]', '_', v) or 'x'
+    name = f'denied-{safe(session_id or "nosession")}-{safe(agent_id or "main")}.json'
+    return config_dir() / 'hooks' / 'state' / name
+
+
+def note_denial(data: dict, tool_name: str, tool_input: dict) -> int:
+    '''Record this exact denied call and return how many times it was denied.'''
+    digest = hashlib.sha256(
+        json.dumps({'tool': tool_name, 'input': tool_input}, sort_keys=True, default=str).encode(),
+    ).hexdigest()[:16]
+    path = denial_state_path(data.get('session_id', ''), data.get('agent_id', ''))
+    counts = {}
+    try:
+        loaded = json.loads(path.read_text())
+        if isinstance(loaded, dict) and isinstance(loaded.get('denied'), dict):
+            counts = {str(k): int(v) for k, v in loaded['denied'].items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        counts = {}
+    count = counts.get(digest, 0) + 1
+    counts[digest] = count
+    if len(counts) > 50:
+        counts = dict(list(counts.items())[-50:])
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'denied': counts}))
+    except OSError:
+        pass
+    return count
+
+
 # --- output --------------------------------------------------------------------
 
 def human_bytes(n: int) -> str:
@@ -549,6 +584,14 @@ def main() -> int:
         fired_regular = True
         message, is_deny = fired
         (denials if is_deny else notes).append(message)
+
+    if denials:
+        repeats = note_denial(data, tool_name, tool_input)
+        if repeats > 1:
+            notes.append(
+                f'This exact {tool_name} call has now been denied {repeats} times; '
+                'do not retry it unchanged — follow the hint or change approach.',
+            )
 
     if denials or notes:
         emit(denials, notes)

@@ -71,7 +71,7 @@ const PRE_TOOL: HookSpec[] = [
   { file: "no-long-sleep.py", tools: ["Bash"] },
   { file: "subagent-git-tree-guard.py", tools: ["Bash"] },
   { file: "nudge-delegate.py", tools: ["Bash", "Read", "Edit", "Write", "Grep", "Glob"] },
-  { file: "subagent-file-handoff.py", tools: ["Agent"] },
+  { file: "subagent-file-handoff.py", tools: ["Agent", "SendMessage"] },
 ]
 
 const SESSION_TTL_MS = 30_000

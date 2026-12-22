@@ -36,13 +36,16 @@ Recommend the option with the best design: correct model of the domain, clear ow
 
 ## Coordinator
 
-Route: subagents absorb noise, you absorb verdicts. Delegate gates, multi-file discovery (`Explore`), heavy edits, and coding from a returned plan — in parallel where independent. Keep decisions, the plan, the user, one-line edits.
+Route: subagents absorb noise, you absorb verdicts. Delegate gates, multi-file discovery (`Explore`), heavy edits, and coding from a returned plan — in parallel where independent. Keep decisions, the plan, the user, one-file fixes.
 
-- 1-2 files at a known location: one `worker`.
+- Inline small work: one file at a known location with a focused edit — do it on the main thread with targeted reads and a scoped gate; do not spawn for it.
+- 1-2 files that need discovery: one `worker`, not `Explore` then `worker`. Spawn `Explore` only for a broad multi-file sweep, not to find one known symbol.
+- One worker can own a related batch of up to ~3 files that share context; do not split a tiny change across workers.
 - More than one worker, more than ~3 files, or a check-and-fix loop: one `orchestrator` (OpenSpec changes: `spec-author`/`spec-implementer`). It researches, plans and starts workers; it does not edit code.
-- Follow-ups: reuse a live worker via `SendMessage` for a small correction on the same ownership; if it has finished or its context is already large, start a new agent whose brief points at the previous report file and the files on disk. Never `SendMessage` a finished agent with a large context.
+- Follow-ups: reuse a live worker via `SendMessage` for a small correction on the same ownership. If it has finished or its context is large, start a new agent whose brief points at the previous report file and the files on disk. Never `SendMessage` a finished agent; a hook warns on SendMessage.
 - Spawn economy: a fresh child starts cold — about 47k cache-write tokens for `Explore`, 59k for `worker`, 119–145k for `orchestrator`/`spec-implementer`. Batch related searches into one `Explore` brief, reuse a live worker for a small follow-up, and run a scoped gate inline behind `gate.sh` instead of spawning a worker just to run one.
-- Never use `subagent_type: "fork"` for implementation work: it runs the parent model (ignoring `model` overrides) and replays the parent context.
+- Briefs are maps, not copies: keep each under about 2k tokens / 40 lines. Carry `path:line`, report file paths, invariants and the outcome; never paste source, diffs or the parent transcript. A hook warns over 8 KB.
+- Model routing: use the named roles so their defaults apply (Explore/worker sonnet; orchestrator/spec-author/spec-implementer opus). Never use `subagent_type: "fork"`: it replays the parent context and ignores model overrides; a hook denies it.
 
 ## Subagents (pass down in briefs)
 
@@ -53,7 +56,8 @@ Route: subagents absorb noise, you absorb verdicts. Delegate gates, multi-file d
 
 ## Subagent hygiene
 
-- Output cap: keep tool output under 4 KB. Use Read `offset`/`limit`, pipe long output through `head`/`tail`, redirect full logs to `.scratch/` and grep them; hooks deny larger slices and opencode truncates at 4 KB.
+- Output cap: keep tool output under 4 KB, in the main agent and every subagent. Use Read `offset`/`limit`, pipe long output through `head`/`tail`, redirect full logs to `.scratch/` and grep them; hooks deny larger slices and opencode truncates at 4 KB.
+- Hook rejections: when a hook denies a call, change the command or approach next turn. Repeating the same denied call wastes context; a second denial adds a retry warning.
 - Subagents must never sleep on long polls or wait for notices or children that weren't explicitly spawned. Poll with short timeouts and report back if stalled.
 - Do not add probe loops in hot generation paths.
 

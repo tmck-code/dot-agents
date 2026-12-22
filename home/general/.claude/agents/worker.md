@@ -22,6 +22,8 @@ other agents.
 - Host tooling: no `python3`, `node`, `cargo`, `npm` on the host. Read JSON with
   `jq`, edit with the Edit tool, run language tooling through the repo's
   make/docker front door.
+- Hook rejections: change the command or approach next turn; never retry the
+  same denied call unchanged.
 
 ## Read discipline
 
