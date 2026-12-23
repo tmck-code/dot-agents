@@ -1,6 +1,6 @@
 ---
 description: Load dewey-decimal and resume from the newest session handoff on this branch's shelf.
-disable-model-invocation: true
+disable-model-invocation: false
 allowed-tools: Bash("${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/dewey-decimal/shelf.sh":*), Bash(python3 "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/skill-overseer/scripts/overseer.py":*), Bash(cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/dewey-decimal/SKILL.md"), Bash(cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/dewey-decimal/HANDOFFS.md")
 ---
 
