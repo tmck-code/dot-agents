@@ -91,8 +91,10 @@ job).
 ## Briefs are maps, not copies
 
 A brief is a **map**: it tells the child where to go and which constraints hold
-there. Keep each one **under ~2K tokens** — past that you are transcribing what
-you read instead of pointing at it, and the child reads the real file anyway.
+there. Keep each one **under ~2K tokens** (a hook warns over 8 KB) — past that
+you are transcribing what you read instead of pointing at it, and the child
+reads the real file anyway. Never paste source bodies, diffs or the transcript;
+point at files, report files and `path:line` addresses.
 
 Every brief carries:
 
@@ -109,8 +111,8 @@ proves insufficient.
 
 ## Read discipline (for you and every child)
 
-For any file over ~300 lines, don't Read from the top: Grep for the symbol you
-need and Read only the enclosing range (offset/limit). Whole-file reads are for
+Keep each read under 4 KB (about 80 lines): Grep for the symbol and Read only the
+enclosing range (offset/limit). Whole-file reads are for
 small files, and the one orientation pass per file belongs to the child that owns
 it. Pass this rule down in every brief.
 

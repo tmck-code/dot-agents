@@ -8,13 +8,14 @@ a routing table, inject a non-blocking reminder (or, for rules with
 This hook is one part of a set of files that keep agent context windows small
 (paths relative to $CLAUDE_CONFIG_DIR, default ~/.claude):
   - Delegation routing (this file + delegate-routing.json): nudge test/lint
-    runs and wide searches to subagents, deny whole-file reads >= 100 lines or
+    runs and wide searches to subagents, deny whole-file reads >= 300 lines or
     20 KB, cap orchestrator call counts, deny orchestrator code writes.
   - Subagent reports on disk: hooks/subagent-report-capture.py (SubagentStop)
     writes each subagent's final message to a scratch file;
     hooks/subagent-report-announce.py (PostToolUse) gives the parent the path;
-    hooks/subagent-file-handoff.py (PreToolUse Agent|Task) reminds the spawner
-    to read that file and to keep one writer per file.
+    hooks/subagent-file-handoff.py (PreToolUse Agent|Task|SendMessage) reminds
+    the spawner to read that file, keep one writer per file, keep briefs small,
+    and not fork or resume a finished agent.
   - Agent definitions (agents/): orchestrator plans and starts workers but
     does not edit; worker edits only its named files, greps before reading,
     reads ranges; Explore returns file:line conclusions.
@@ -48,8 +49,8 @@ Table schema:
   { "rules": [
       { "tool": "Bash", "match": "<regex>", "agent": "<name?>", "hint": "...",
         "action": "nudge|deny", "appliesTo": ["main"] },
-      { "tool": "Read", "maxLines": 100, "maxBytes": 20000, "action": "deny", ... },
-      { "tool": "Bash", "kind": "bashRead", "maxLines": 100, "maxBytes": 20000,
+      { "tool": "Read", "maxLines": 300, "maxBytes": 20000, "action": "deny", ... },
+      { "tool": "Bash", "kind": "bashRead", "maxLines": 300, "maxBytes": 20000,
         "action": "deny", ... },
       { "kind": "callBudget", "appliesTo": [...], "maxCalls": 30,
         "hint": "... {count} ..." },
@@ -68,8 +69,11 @@ Table schema:
     the hint is replaced by the count. It never stops other rules being checked.
   - "agent" is optional - when set, the message names it.
   - When several rules fire on one call, a deny wins and messages are combined.
+  - A repeated identical denied call adds a retry warning; state lives under
+    $CLAUDE_CONFIG_DIR/hooks/state/denied-<session>-<agent>.json.
 '''
 import glob
+import hashlib
 import json
 import os
 import re
@@ -87,10 +91,7 @@ SIZE_SKIP_SUFFIXES = frozenset({
     '.pdf', '.ipynb',
 })
 
-SIZE_TAIL = (
-    'Delegate this to a subagent that reads and summarises it, rather '
-    'than pulling the whole file onto the main thread.'
-)
+SIZE_TAIL = ''
 GENERIC_TAIL = 'Delegate this to a subagent instead.'
 
 SEGMENT_OPERATORS = frozenset({';', ';;', '&&', '||', '&'})
@@ -394,11 +395,50 @@ def bump_counter(data: dict) -> int:
     return count
 
 
+def denial_state_path(session_id: str, agent_id: str) -> Path:
+    safe = lambda v: re.sub(r'[^\w.-]', '_', v) or 'x'
+    name = f'denied-{safe(session_id or "nosession")}-{safe(agent_id or "main")}.json'
+    return config_dir() / 'hooks' / 'state' / name
+
+
+def note_denial(data: dict, tool_name: str, tool_input: dict) -> int:
+    '''Record this exact denied call and return how many times it was denied.'''
+    digest = hashlib.sha256(
+        json.dumps({'tool': tool_name, 'input': tool_input}, sort_keys=True, default=str).encode(),
+    ).hexdigest()[:16]
+    path = denial_state_path(data.get('session_id', ''), data.get('agent_id', ''))
+    counts = {}
+    try:
+        loaded = json.loads(path.read_text())
+        if isinstance(loaded, dict) and isinstance(loaded.get('denied'), dict):
+            counts = {str(k): int(v) for k, v in loaded['denied'].items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        counts = {}
+    count = counts.get(digest, 0) + 1
+    counts[digest] = count
+    if len(counts) > 50:
+        counts = dict(list(counts.items())[-50:])
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'denied': counts}))
+    except OSError:
+        pass
+    return count
+
+
 # --- output --------------------------------------------------------------------
 
+def human_bytes(n: int) -> str:
+    return f'{n / 1024:.1f} KB' if n >= 1024 else f'{n} B'
+
+
 def render_deny(nudge: str, agent: str, tail: str) -> str:
-    target = f' Hand it to the `{agent}` subagent.' if agent else ''
-    return f'Blocked by context-discipline policy: {nudge}.{target} {tail}'
+    parts = [f'Blocked by context-discipline policy: {nudge}']
+    if agent:
+        parts.append(f'Hand it to `{agent}` if you need a multi-file sweep.')
+    if tail:
+        parts.append(tail)
+    return ' '.join(parts).replace('..', '.')
 
 
 def render_nudge(nudge: str, agent: str) -> str:
@@ -450,11 +490,11 @@ def check_rule(rule: dict, tool_name: str, tool_input: dict, cwd: Path):
         if not (_over(rule.get('maxLines'), n_lines) or _over(rule.get('maxBytes'), n_bytes)):
             return None
         names = ', '.join(str(p) for p in paths)
-        detail = f'this command prints {n_lines} lines / {n_bytes} bytes from {names}'
+        detail = f'this command prints {n_lines} lines ({human_bytes(n_bytes)}) from {names}'
         hint = rule.get(
             'hint',
-            'grep for the symbol you need and read a line range, or delegate it',
-        )
+            "Read a bounded slice (`sed -n '1,80p' <file> | head -c 4096`) or delegate a multi-file sweep",
+        ).replace('<file>', str(paths[0]))
         nudge = f'{detail}. {hint}'
     # Size-gated Read rule: fire if EITHER arm is exceeded (OR).
     elif tool_name == 'Read' and ('maxLines' in rule or 'maxBytes' in rule):
@@ -464,11 +504,16 @@ def check_rule(rule: dict, tool_name: str, tool_input: dict, cwd: Path):
         read_lines, read_bytes = size
         if not (_over(rule.get('maxLines'), read_lines) or _over(rule.get('maxBytes'), read_bytes)):
             return None
-        nudge = rule.get(
-            'hint',
-            f'this read pulls {read_lines} lines / {read_bytes} bytes onto '
-            'the main thread',
+        path = tool_input.get('file_path', '')
+        detail = (
+            f'this read pulls {read_lines} lines ({human_bytes(read_bytes)}) from '
+            f'{path}'
         )
+        hint = rule.get(
+            'hint',
+            'Use Read with offset/limit (about 80 lines) or `sed -n \'START,ENDp\' <file> | head -c 4096`',
+        ).replace('<file>', path)
+        nudge = f'{detail}. {hint}'
     else:
         # Regex-matched Bash/Edit/Write rule.
         subject = subject_for(tool_name, tool_input)
@@ -539,6 +584,14 @@ def main() -> int:
         fired_regular = True
         message, is_deny = fired
         (denials if is_deny else notes).append(message)
+
+    if denials:
+        repeats = note_denial(data, tool_name, tool_input)
+        if repeats > 1:
+            notes.append(
+                f'This exact {tool_name} call has now been denied {repeats} times; '
+                'do not retry it unchanged — follow the hint or change approach.',
+            )
 
     if denials or notes:
         emit(denials, notes)
