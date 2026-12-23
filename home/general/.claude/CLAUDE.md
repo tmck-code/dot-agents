@@ -16,6 +16,12 @@ Applies in every repo. Project `CLAUDE.md` files layer on top and win on conflic
 - Browser: select `browser_batch` in the first ToolSearch; batch steps, or pair two browser calls per message.
 - Files for the user to view or review (images, GIFs, HTML reports, PDFs, generated documents): always give the absolute `file:///...` URL (three slashes) in a code block, not just the path.
 
+## Look it up before asking or concluding
+
+- A story, shelf, PR or path is missing: search Shortcut, the linked story docs, GitHub and the current repo before asking the user.
+- Before saying a CLI cannot do something, check its `--help` output.
+- Before stating what has or has not reached production, check Slack, PRs and deploy history. List every source you could not access.
+
 ## Deleting files
 
 Every agent, subagents included (pass down in briefs). Hooks block an `rm` outside the repo and deny any `rm` that Claude Code's safety check would hold.
@@ -29,6 +35,12 @@ Every agent, subagents included (pass down in briefs). Hooks block an `rm` outsi
 Plain, literal English. No idioms, metaphors or colloquial verbs ("bites", "dials", "punch", "breathes", "lands", "reads", "the word", "locus", "seam", "load bearing"); say the literal thing instead ("takes effect", "sets", "is applied", "is visible"). Name the concrete parameter, value or event rather than a figure of speech. If a term is domain jargon, define it the first time. Short sentences; one idea each.
 
 No dense paragraphs. Break prose into: a bold heading, a bullet list for any set of options or facts, the question on its own line, then `Recommendation:` and `Reason:` each as a blockquote. Blank lines between every block. Keep bold/colour formatting.
+
+## Charts and artifacts
+
+- Put charts first and prose after them. Keep titles short. No dense paragraphs, repeated labels or many numbers printed on the bars.
+- Do not add elements the user did not request (deploy lines, overlap boxes, extra annotations). Suggest them in chat instead.
+- Before publishing, run the `chart-check` skill: it renders the page at desktop and mobile widths and checks for empty bars, missing charts and figures that differ between charts showing the same data.
 
 ## Recommendations
 
