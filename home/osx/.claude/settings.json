@@ -13,6 +13,9 @@
       "ExitPlanMode",
       "PushNotification",
       "Workflow"
+    ],
+    "allow": [
+      "Bash(tmux rename-window:*)"
     ]
   },
   "model": "opus[1m]",
@@ -115,6 +118,15 @@
             "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/scripts/yas.sh\" prompt"
           }
         ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tmux-window-name.py\" prompt"
+          }
+        ]
       }
     ],
     "SubagentStop": [
@@ -166,6 +178,17 @@
           {
             "type": "command",
             "command": "osascript -e 'display notification \"Claude Code stopped with an error\" with title \"Claude Code\"'"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tmux-window-name.py\" end"
           }
         ]
       }

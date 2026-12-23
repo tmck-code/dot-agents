@@ -13,6 +13,9 @@
       "ExitPlanMode",
       "PushNotification",
       "Workflow"
+    ],
+    "allow": [
+      "Bash(tmux rename-window:*)"
     ]
   },
   "model": "opus",
@@ -115,6 +118,15 @@
             "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/scripts/yas.sh\" prompt"
           }
         ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tmux-window-name.py\" prompt"
+          }
+        ]
       }
     ],
     "SubagentStop": [
@@ -169,6 +181,17 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/agent-notify.py\" claude",
             "async": true
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tmux-window-name.py\" end"
           }
         ]
       }
