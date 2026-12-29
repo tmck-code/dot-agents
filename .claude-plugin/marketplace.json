@@ -1,0 +1,17 @@
+{
+  "name": "dot-agents",
+  "owner": {
+    "name": "tmck-code",
+    "url": "https://github.com/tmck-code"
+  },
+  "description": "Agent skills from the tmck-code/dot-agents config repo.",
+  "plugins": [
+    {
+      "name": "dot-agents",
+      "source": "./home/general/.agents",
+      "description": "Skills for Excalidraw diagrams, Python and pytest style, Docker FastAPI and web UI scaffolds, session handoffs, scratch-file shelving and skill management.",
+      "category": "productivity",
+      "tags": ["skills", "excalidraw", "python", "docker", "handoff"]
+    }
+  ]
+}

@@ -60,6 +60,14 @@ longer resolve. If a managed directory (`agents`, `commands`, `hooks`,
 real directory before linking the files. It also sets `core.hooksPath` to
 `.githooks`.
 
+### Claude Code plugin
+
+The skills are also published as a Claude Code plugin. The marketplace is defined in `.claude-plugin/marketplace.json`, and the plugin root is `home/general/.agents`. This installs the skills only, not the hooks, agents or commands.
+
+```
+/plugin install dot-agents --marketplace tmck-code/dot-agents
+```
+
 ## Docker (OpenCode)
 
 `docker/opencode/` builds a Debian bookworm image for running OpenCode v2
