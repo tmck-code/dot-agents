@@ -88,7 +88,10 @@ mounts the whole repo. Override either with `REPO_ROOT=/path`.
 
 ### First run
 
-1. `make build` with your host UID/GID.
+1. `make build` with your host UID/GID. The deployed `ocs` wrapper checks for
+   newer OpenCode releases before each launch and rebuilds the local image with
+   `OPENCODE_VERSION=<latest>` when needed; `make build` on its own uses the
+   pinned default.
 2. Authenticate on the **host** with `opencode auth login`. The bind mount
    shares `~/.local/share/opencode/auth.json`, so the container is logged in.
 3. `make run`, or `run.sh` from the repo you want to work on.
@@ -109,12 +112,13 @@ mounts. Safe mode is described under [Secure stack](#secure-stack).
 | `${XDG_CONFIG_HOME:-~/.config}/opencode` | `/home/agent/.config/opencode` | read-write; config, including `cli.json` | read-only |
 | local plugin dirs listed in `cli.json` | same absolute path | read-only; keeps absolute `plugins` entries resolvable | read-only |
 | `${XDG_DATA_HOME:-~/.local/share}/opencode` | `/home/agent/.local/share/opencode` | read-write; auth, sessions, db | named volume `opencode-data` |
-| `${XDG_STATE_HOME:-~/.local/state}/opencode` | `/home/agent/.local/state/opencode` | read-write | named volume `opencode-state` |
+| `${XDG_STATE_HOME:-~/.local/state}/opencode` | `/home/agent/.local/state/opencode` | read-write | per-session `state/` directory (isolates OpenCode's `service.json`) |
 | `${XDG_CACHE_HOME:-~/.cache}/opencode` | `/home/agent/.cache/opencode` | read-write | named volume `opencode-cache` |
 | `~/.gitconfig` (if present) | `/home/agent/.gitconfig` | read-only | read-only |
 | `~/.config/gh` (if present) | `/home/agent/.config/gh` | read-only; host `gh auth login` | absent unless `--with-gh` |
 | `~/.ssh` (if present) | `/home/agent/.ssh` | read-only; keys, `config`, `known_hosts` | absent unless `--with-ssh` |
 | `$SSH_AUTH_SOCK` (Linux, when running) | `/ssh-agent` | socket, for git over SSH | absent unless `--with-ssh` |
+| paths passed to `--share` | in-repo: same relative path in session clone; otherwise same absolute path | read-only when given | read-only when given; listed in `OPENCODE_SHARED_FILES` |
 
 Safe mode also mounts the named volume `opencode-audit`, and the volumes
 `opencode-home-local` and `opencode-home-npm` with `--read-only`.
@@ -268,7 +272,7 @@ the build reuses that group name instead of failing. A UID that already exists
 in the image is a build error; pass another free `UID=`.
 
 If you built the image before this change, rebuild it and remove the old named
-volumes (`opencode-data`, `opencode-state`, `opencode-cache`, `opencode-audit`),
+volumes (`opencode-data`, `opencode-cache`, `opencode-audit`),
 which belong to the old uid. `run.sh` detects an unwritable volume and prints
 the `docker volume rm` command.
 
@@ -434,6 +438,7 @@ key; an already-issued installation token remains valid until GitHub expires it.
 | `--read-only` | Read-only rootfs plus tmpfs `/tmp`, `/run` and named writable volumes for home/caches |
 | `--with-ssh` | Mount `~/.ssh` read-only and forward `SSH_AUTH_SOCK` on Linux (warns) |
 | `--with-gh` | Mount `~/.config/gh` read-only (warns) |
+| `--share PATH` | Mount a host file or directory read-only (repeatable); in-repo paths appear at the same relative path in the session clone |
 | `--allow-rootful` | Skip the rootless check, for debugging only. Needs `OPENCODE_I_ACCEPT_UNSAFE=1`; warns and writes `launcher.rootful_override` |
 | `--unsafe` | Legacy behaviour: default bridge, host gateway, SSH/gh mounts, token passthrough, no capability/resource defaults (warns) |
 
@@ -495,6 +500,7 @@ Layout, under `${XDG_STATE_HOME:-~/.local/state}/opencode/sessions/<id>/`
 | `session.json` | `session_id`, `repo_root`, `git_common_dir`, `base_ref`, `base_sha`, `branch`, `created_at` |
 | `claude/` | staged allowlisted copy of `~/.claude`, mounted read-only |
 | `work/` | the clone, mounted read-write at the same absolute path and used as the workdir |
+| `state/` | per-session OpenCode state mounted at `/home/agent/.local/state/opencode`; keeps concurrent containers from replacing each other's `service.json` |
 
 - The id is `<UTC yyyymmddTHHMMSS>-<6 hex digits>`. The branch is
   `opencode/<id>`. The lease `--session` value is the same id. Set
@@ -508,7 +514,13 @@ Layout, under `${XDG_STATE_HOME:-~/.local/state}/opencode/sessions/<id>/`
   lease credential helper. Otherwise `origin` is removed.
 - **Uncommitted changes are not carried into the session.** The clone starts at
   the commit `HEAD` points to. `run.sh` prints a warning when the working tree
-  is dirty.
+  is dirty. To expose a specific untracked file or directory, pass
+  `--share PATH`; an in-repo path is mounted read-only at the same relative
+  path in `work/`, and a path outside the repo is mounted at its host absolute
+  path. Container paths are listed in `OPENCODE_SHARED_FILES`. Tracked
+  repository paths are rejected because the clone already contains them.
+  Read-only shared paths must be world-readable (`chmod o+r FILE` or
+  `chmod o+rx DIR`).
 - `work/` stays mode 0777 so the agent uid can write to it. The session
   directory above it is 0700, so other host users cannot reach it. The files
   inside `work/` are owned by the agent uid, so the host user cannot delete
@@ -516,7 +528,7 @@ Layout, under `${XDG_STATE_HOME:-~/.local/state}/opencode/sessions/<id>/`
 - A host `git gc --prune=now` after a history rewrite of the base can remove
   objects that a running session needs.
 
-Subcommands. They must be the first argument. `opencode-docker` passes them
+Subcommands. They must be the first argument. `ocs` passes them
 through to `run.sh`.
 
 ```bash

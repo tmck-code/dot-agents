@@ -5,17 +5,34 @@
   },
   "permissions": {
     "deny": [
+      "Artifact",
       "AskUserQuestion",
       "DesignSync",
       "EndConversation",
       "EnterPlanMode",
-      "ExitPlanMode"
+      "ExitPlanMode",
+      "PushNotification",
+      "Workflow"
+    ],
+    "allow": [
+      "Bash(tmux rename-window:*)"
     ]
   },
   "model": "opus[1m]",
   "disableClaudeAiConnectors": true,
   "disableBundledSkills": true,
   "hooks": {
+    "PermissionRequest": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/rm-guard.py\""
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Bash",
@@ -54,7 +71,7 @@
         ]
       },
       {
-        "matcher": "Agent|Task",
+        "matcher": "Agent|Task|SendMessage",
         "hooks": [
           {
             "type": "command",
@@ -99,6 +116,15 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/scripts/yas.sh\" prompt"
+          }
+        ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tmux-window-name.py\" prompt"
           }
         ]
       }
@@ -155,9 +181,20 @@
           }
         ]
       }
+    ],
+    "SessionEnd": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/tmux-window-name.py\" end"
+          }
+        ]
+      }
     ]
   },
-  "disableRemoteControl": false,
+  "disableRemoteControl": true,
   "disableArtifact": true,
   "statusLine": {
     "type": "command",
@@ -197,5 +234,10 @@
   "autoMemoryEnabled": false,
   "skipDangerousModePermissionPrompt": true,
   "remoteControlAtStartup": true,
-  "agentPushNotifEnabled": true
+  "agentPushNotifEnabled": true,
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "autoCompactWindow": 400000
+    }
+  }
 }

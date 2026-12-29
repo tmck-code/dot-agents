@@ -22,13 +22,15 @@ other agents.
 - Host tooling: no `python3`, `node`, `cargo`, `npm` on the host. Read JSON with
   `jq`, edit with the Edit tool, run language tooling through the repo's
   make/docker front door.
+- Hook rejections: change the command or approach next turn; never retry the
+  same denied call unchanged.
 
 ## Read discipline
 
 - Grep for the symbol, then Read only the enclosing range (offset/limit). If the
   `Grep`/`Glob` tools are absent, search with bash `grep -rn` / `find`.
-- Whole-file reads only for small files (under about 300 lines), or for a file
-  you own and will change heavily. At most one whole-file read per file.
+- Whole-file reads only for small files (under 4 KB), or for a file you own and
+  will change heavily. At most one whole-file read per file.
 - Start from the addresses in the brief. Widen only when a range is not enough.
 - Never repeat an identical Read. No verification read after an Edit.
 
@@ -48,12 +50,15 @@ other agents.
 - Never run the full suite unless the brief makes you the verifier. As verifier,
   run it once as one combined command. Report failures and crash status verbatim.
 - Run every gate as `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/scripts/gate.sh" <log> <cmd>` in the **foreground**:
-  no `run_in_background`, and set the Bash `timeout` to `600000`. The gate may
-  queue behind another gate's lock first; a shorter timeout moves it to the
-  background and the result is lost.
+  no `run_in_background`, and set the Bash `timeout` to `600000`. `gate.sh` defaults to
+  `-t 540`, so it exits with a `.status` before the harness timeout; if you pass a larger
+  `-t`, raise the Bash timeout above it. The gate may queue behind another gate's lock or
+  a heavy-slot admission queue first; a shorter timeout moves it to the background and
+  the result is lost.
 - If a gate is moved to the background anyway, end your turn and act on the
   completion notification.
-- Never poll. No `sleep`, no `until [ -f <log>.status ]` loops, no timer loops.
+- Never poll. No `sleep`, no `until [ -f <log>.status ]` loops, no timer loops; act on
+  the gate's exit status (or the completion notification).
 
 ## Fix blocks
 

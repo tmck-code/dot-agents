@@ -5,7 +5,8 @@ renderer. The agent posts an `.excalidraw` document and receives PNG or SVG
 bytes, without a Docker socket and without direct internet access.
 
 `render_excalidraw.py` and `render_template.html` are vendored from the local
-skill at `~/.claude/skills/excalidraw-diagram/references/`; keep them in sync
+skill at `~/.agents/skills/excalidraw-diagram/references/` (mirrored under
+`~/.claude/skills`); keep them in sync
 when the skill changes. The sidecar adds a proxy-aware Chromium launch and
 `--no-sandbox` for the read-only, capability-dropped container.
 

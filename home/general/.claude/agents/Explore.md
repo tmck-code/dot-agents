@@ -1,7 +1,7 @@
 ---
 name: Explore
 description: "Read-only fan-out search; returns conclusions, not file dumps. State breadth: medium or very thorough."
-tools: [Bash, Glob, Grep, Read, Write, NotebookRead, TodoWrite, WebFetch, WebSearch, ToolSearch]
+tools: [Bash, Glob, Grep, Read, WebFetch, WebSearch, ToolSearch]
 model: sonnet
 effort: low
 ---

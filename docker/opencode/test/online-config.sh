@@ -38,5 +38,11 @@ grep -q 'keepassxc-cli' stack/online.sh \
   || fail "online.sh must support the KeePassXC fallback"
 grep -q '^online-up:' Makefile || fail "Makefile online-up target missing"
 grep -q '^online-down:' Makefile || fail "Makefile online-down target missing"
+grep -q 'stack/lib/lease-git.sh' stack/online.sh \
+  || fail "online lease must include the Git/GitHub scope helper"
+grep -q -- '--service all' stack/online.sh \
+  || fail "online lease must cover git and gh when a GitHub origin exists"
+grep -q 'github_ssh_to_https' run.sh \
+  || fail "run.sh must convert GitHub SSH origins to HTTPS for the lease helper"
 
 echo "online-config: ok"

@@ -43,6 +43,14 @@ grep -q 'claude-sonnet,claude-opus,gpt-mini,deepseek-chat,deepseek-reasoner,qwen
   || fail "broker LITELLM_MODELS default must include qwen-local"
 grep -q '"qwen-local"' config/opencode.jsonc \
   || fail "OpenCode qwen-local entry missing"
+grep -q '"providers": {' config/opencode.jsonc \
+  || fail "OpenCode config must use the v2 providers key"
+grep -q '"package": "@opencode/ai/providers/openai-compatible"' config/opencode.jsonc \
+  || fail "OpenCode litellm provider must use the v2 package key"
+grep -q '"maxTokensField": "max_tokens"' config/opencode.jsonc \
+  || fail "OpenCode qwen-local must send max_tokens"
+grep -q '"enable_thinking": false' config/opencode.jsonc \
+  || fail "OpenCode qwen-local must disable thinking by default"
 grep -q '"context": 65536' config/opencode.jsonc \
   || fail "OpenCode qwen-local context must be 65536"
 grep -q '"output": 8192' config/opencode.jsonc \
@@ -52,5 +60,9 @@ grep -q '"model": "{env:OPENCODE_MODEL}"' config/opencode.jsonc \
 [[ -x stack/llama.sh ]] || fail "stack/llama.sh must be executable"
 grep -q '^llama-up:' Makefile || fail "Makefile llama-up target missing"
 grep -q '^llama-down:' Makefile || fail "Makefile llama-down target missing"
+grep -q 'stack/lib/lease-git.sh' stack/llama.sh \
+  || fail "llama lease must include the Git/GitHub scope helper"
+grep -q -- '--service all' stack/llama.sh \
+  || fail "llama lease must cover git and gh when a GitHub origin exists"
 
 echo "llama-config: ok"

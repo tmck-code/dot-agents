@@ -263,6 +263,38 @@ class TestCallBudget:
         assert 'made 3 calls' in text(out)
 
 
+class TestRepeatedDenial:
+    def test_second_identical_denial_warns_about_retry_loop(self, env, big):
+        env.rules([BASH_READ_RULE])
+        first = env.bash(f'cat {big}')
+        second = env.bash(f'cat {big}')
+
+        assert decision(first) == 'deny'
+        assert 'denied' not in text(first)
+        assert decision(second) == 'deny'
+        assert 'denied 2 times' in text(second)
+        assert 'do not retry' in text(second)
+
+    def test_different_denied_calls_are_counted_separately(self, env, big, small):
+        env.rules([BASH_READ_RULE])
+        env.bash(f'cat {big}')
+        other = env.bash(f'cat {big} {big}')
+
+        assert decision(other) == 'deny'
+        assert 'denied 2 times' not in text(other)
+
+    def test_denial_state_tolerates_corrupt_json(self, env, big):
+        env.rules([BASH_READ_RULE])
+        env.bash(f'cat {big}')
+        state = sorted((env.config / 'hooks' / 'state').glob('denied-*.json'))
+        assert len(state) == 1
+        state[0].write_text('{not json')
+
+        out = env.bash(f'cat {big}')
+        assert decision(out) == 'deny'
+        assert 'do not retry' not in text(out)
+
+
 class TestHookRobustness:
     def test_bad_stdin_is_silent(self, env):
         proc = run_raw('nope')

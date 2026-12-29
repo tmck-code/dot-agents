@@ -1,14 +1,14 @@
 """Render Excalidraw JSON to PNG using Playwright + headless Chromium.
 
 Usage:
-    cd .claude/skills/excalidraw-diagram/references
+    cd .agents/skills/excalidraw-diagram/references
     uv run python render_excalidraw.py <path-to-file.excalidraw> [--output path.png]
         [--svg path.svg] [--scale 1] [--width 1920] [--transparent] [--dark]
 
 An SVG is always written beside the PNG (same stem) unless --svg is given.
 
 First-time setup:
-    cd .claude/skills/excalidraw-diagram/references
+    cd .agents/skills/excalidraw-diagram/references
     uv sync
     uv run playwright install chromium
 """
@@ -88,7 +88,7 @@ def render(
         from playwright.sync_api import sync_playwright
     except ImportError:
         print("ERROR: playwright not installed.", file=sys.stderr)
-        print("Run: cd .claude/skills/excalidraw-diagram/references && uv sync && uv run playwright install chromium", file=sys.stderr)
+        print("Run: cd .agents/skills/excalidraw-diagram/references && uv sync && uv run playwright install chromium", file=sys.stderr)
         sys.exit(1)
 
     # Read and validate
@@ -147,7 +147,7 @@ def render(
         except Exception as e:
             if "Executable doesn't exist" in str(e) or "browserType.launch" in str(e):
                 print("ERROR: Chromium not installed for Playwright.", file=sys.stderr)
-                print("Run: cd .claude/skills/excalidraw-diagram/references && uv run playwright install chromium", file=sys.stderr)
+                print("Run: cd .agents/skills/excalidraw-diagram/references && uv run playwright install chromium", file=sys.stderr)
                 sys.exit(1)
             raise
 

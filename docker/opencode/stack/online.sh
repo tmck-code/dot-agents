@@ -29,6 +29,9 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+# shellcheck disable=SC1091
+. stack/lib/lease-git.sh
+
 BASE=(docker compose -f stack/docker-compose.yml)
 command_name="${1:-up}"
 shift || true
@@ -178,12 +181,18 @@ parse_options() {
 
 approve_lease() {
   local session="${OPENCODE_SESSION_ID:-${OPENCODE_SESSION:-${USER:-agent}-online}}"
+  local repo actions
+  repo="${OPENCODE_LEASE_REPO:-$(detect_lease_repo)}"
+  local -a args=(--session "$session" --model "$MODEL_ALIAS" --ttl "$TTL")
+  if [[ -n "$repo" ]]; then
+    actions="${OPENCODE_LEASE_ACTIONS:-contents:write,pull_requests:write,issues:write}"
+    args+=(--service all --repo "$repo" --action "$actions")
+  else
+    echo "online: no GitHub origin detected; lease covers litellm only" >&2
+    args+=(--service litellm)
+  fi
   echo "online: approving a $MODEL_ALIAS lease (session=$session ttl=$TTL)"
-  ./bin/lease approve \
-    --session "$session" \
-    --service litellm \
-    --model "$MODEL_ALIAS" \
-    --ttl "$TTL"
+  ./bin/lease approve "${args[@]}"
   cat <<EOF
 
 online: stack is ready.

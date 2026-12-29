@@ -11,11 +11,13 @@ Everything that used to live under `.claude/` in
 ## Layout
 
 ```
+home/general/.agents/   shared on every machine: Agent Skills
+  skills/               (`~/.agents/skills`; also mirrored to `~/.claude`)
 home/general/.claude/   shared on every machine: CLAUDE.md, agents, commands,
-                        hooks, scripts, skills, routing tables, hook docs
+                        hooks, scripts, routing tables, hook docs
 home/general/.config/   shared OpenCode config: opencode.jsonc, cli.json,
   opencode/             plugins/claude-hooks.ts (Claude hook bridge)
-home/general/bin/       ~/bin helpers: opencode-docker (run the container
+home/general/bin/       ~/bin helpers: ocs (run the container
                         against the current repo)
 home/linux/.claude/     Linux-only: settings.json, hooks/agent-notify.py,
                         scripts/agent-watch.sh
@@ -28,8 +30,15 @@ genuinely OS- or machine-specific files belong in `home/linux/` or
 `home/osx/`. The pre-commit hook rejects shared files that reappear per OS.
 
 `home/<os>/.claude/<path>` is symlinked to `$CLAUDE_CONFIG_DIR/<path>`
-(default `~/.claude/<path>`), and `home/<os>/.config/opencode/<path>` to
+(default `~/.claude/<path>`), `home/<os>/.agents/<path>` to `$AGENTS_DIR/<path>`
+(default `~/.agents/<path>`), and `home/<os>/.config/opencode/<path>` to
 `$HOME/.config/opencode/<path>`.
+
+Skills are deployed once to `~/.agents/skills`, which DSH, dsh-tui and OpenCode
+v2 all read. Claude Code only reads `$CLAUDE_CONFIG_DIR/skills`, so each skill
+is also symlinked there. A skill with a `.no-claude-mirror` marker stays out of
+the Claude tree; use it for DSH-only skills whose slash name would collide with
+a Claude command.
 
 Local OpenCode secrets (`service.json`, `auth.json`) and `node_modules/` stay
 out of the repo; they are listed in `.gitignore`.
@@ -42,12 +51,14 @@ out of the repo; they are listed in `.gitignore`.
 CLAUDE_CONFIG_DIR=~/.claude.personal ./deploy.sh osx
 ```
 
-`deploy.sh` installs `home/general` first, then the selected OS. It skips
+`deploy.sh` installs `home/general` first, then the selected OS. It mirrors
+`~/.agents/skills` into `$CLAUDE_CONFIG_DIR/skills`. It skips
 `__pycache__`, `.pytest_cache`, `.ruff_cache`, `.scratch` and `node_modules`,
-and removes stale symlinks that point into this repo but no longer resolve. If a managed directory
-(`agents`, `commands`, `hooks`, `scripts`, `skills`) is itself a symlink into
-this repo, it replaces it with a real directory before linking the files. It
-also sets `core.hooksPath` to `.githooks`.
+and removes stale symlinks that point into this repo or `$AGENTS_DIR` but no
+longer resolve. If a managed directory (`agents`, `commands`, `hooks`,
+`scripts`, `skills`) is itself a symlink into this repo, it replaces it with a
+real directory before linking the files. It also sets `core.hooksPath` to
+`.githooks`.
 
 ## Docker (OpenCode)
 
@@ -80,20 +91,32 @@ Or, after `./deploy.sh linux|osx`, the same launcher is on `~/bin`:
 
 ```
 cd ~/dev/some-project
-opencode-docker --stack          # first run: start the safe stack + online lease
-opencode-docker --stack-local    # or start the optional local llama.cpp model
-opencode-docker
-opencode-docker --shell
-opencode-docker run "summarise this repo"
-opencode-docker --status         # show the safe-stack containers
-opencode-docker --down           # stop the safe stack (--down --volumes wipes state)
+ocs                  # start the safe stack + online lease, then run opencode2
+ocs --local          # or -l: use the optional local llama.cpp model instead
+ocs --shell          # bash in the same container setup
+ocs --share ./bundle.zip  # mount a host file read-only at the same path
+ocs run "summarise this repo"
+ocs --status         # show the safe-stack containers
+ocs --down           # stop the safe stack (--down --volumes wipes state)
 ```
 
-It mounts the git root of `$PWD` at the same absolute path inside the
-container. `--stack` starts the documented safe stack and approves a lease for
-an online model (`OPENCODE_MODEL`, default `litellm/deepseek-chat`);
-`--stack-local` does the same for the profile-gated llama.cpp model, then
-launches. `REPO_ROOT=/path` overrides the mount; `--unsafe` is for trusted
+`ocs` checks the latest OpenCode CLI release before each launch. When it is
+newer than the version label on the local image, `ocs` rebuilds the image with
+`OPENCODE_VERSION=<latest>` before starting the stack. If the check fails
+(for example offline), it uses the existing image.
+
+`--share PATH` (repeatable) bind-mounts a host file or directory read-only.
+A path inside the repository appears at the same relative path in the
+safe-mode session clone, so `ocs --share ./bundle.zip` makes `./bundle.zip`
+available in the agent's working directory. Paths outside the repository keep
+their absolute host path. Container paths are listed in
+`OPENCODE_SHARED_FILES`. Tracked repository paths are rejected because the
+clone already has them.
+
+It starts the documented safe stack only if it is not already
+healthy, then approves a lease for an online model (`OPENCODE_MODEL`, default
+`litellm/deepseek-chat`) and launches. `--local` (`-l`) does the same for the
+profile-gated llama.cpp model. `REPO_ROOT=/path` overrides the mount; `--unsafe` is for trusted
 debugging only.
 
 It bind-mounts the repo at the same absolute path, plus `~/.claude` (or
@@ -115,8 +138,8 @@ All paths are under `$CLAUDE_CONFIG_DIR`.
 | `PreToolUse` (Bash) | `hooks/ban-host-npm.py` | Blocks host `npm`; dependency mutations are run in Docker via `npm-in-docker.py`. |
 | `PreToolUse` (Bash) | `hooks/no-long-sleep.py` | Blocks a foreground `sleep` of 30s or more. |
 | `PreToolUse` (Bash) | `hooks/subagent-git-tree-guard.py` | Blocks tree-global git subcommands from subagents in the primary worktree. |
-| `PreToolUse` (Bash/Edit/Write/Read/Grep/Glob) | `hooks/nudge-delegate.py` | Applies `delegate-routing.json`: nudges or denies heavy inline work. |
-| `PreToolUse` (Agent/Task) | `hooks/subagent-file-handoff.py` | Reminds the parent to create the subagent's report file and to enforce sole-writer. |
+| `PreToolUse` (Bash/Edit/Write/Read/Grep/Glob) | `hooks/nudge-delegate.py` | Applies `delegate-routing.json`: nudges or denies heavy inline work, and flags repeated identical denials. |
+| `PreToolUse` (Agent/Task/SendMessage) | `hooks/subagent-file-handoff.py` | Reminds the parent to create the subagent's report file and enforce sole-writer, warns on briefs over 8 KB, denies `fork`, and warns on `SendMessage` resumes. |
 | `PostToolUse` (Edit/Write) | `hooks/same-file-write-audit.py` | Warns when the same file is written repeatedly by different agents. |
 | `PostToolUse` (Agent/Task/TaskOutput/SendMessage) | `hooks/subagent-report-announce.py` | Announces the path of a captured subagent report. |
 | `SubagentStop` | `hooks/subagent-report-capture.py` | Fallback: saves a subagent's final message when it wrote no report file. |
@@ -190,7 +213,7 @@ Bypass with `SKIP_SETTINGS_DRIFT=1 git commit ...`.
 
 - [OpenCode port](docs/opencode-port.md): what maps, what needs an adapter, and
   what has no equivalent. Short version: skills work unchanged because OpenCode
-  reads `~/.claude/skills`; instructions, agents and commands need generated
+  and DSH read `~/.agents/skills`; instructions, agents and commands need generated
   adapters; the Python hooks need a TypeScript plugin bridge, with deny rules
   rewritten as OpenCode permission rules.
 - [Skill nudge system](home/general/.claude/skill-nudge-system.md)

@@ -24,7 +24,9 @@ path for this agent type. You have no Edit tool.
 2. **Research by delegation.** Spawn `Explore` to produce an **address map**:
    one line per item, `path:line`, symbol, one-line purpose. No code bodies.
    Create its report file in your scratch subdir, pass the path, and read the
-   map; do not open the source files yourself.
+   map; do not open the source files yourself. Skip this step when the brief
+   already gives the addresses or the change is one file: plan directly from
+   the brief so you do not pay an extra cold start.
 
 3. **Plan waves.** Write the plan to your scratch subdir.
    - Independent pieces run in parallel in the same wave.
@@ -61,10 +63,11 @@ path for this agent type. You have no Edit tool.
 
 ## Briefs
 
-A brief is a map, not a copy. Keep each one under about 2k tokens. A brief carries a
-rule card of at most about 40 lines; longer rule sets live in one file on disk
-that the brief names by path, and the worker reads the sections the brief points
-at. Every brief
+A brief is a map, not a copy. Keep each one under about 2k tokens (a hook warns
+over 8 KB): no pasted source, diffs or transcript, only `path:line` and report
+file paths. A brief carries a rule card of at most about 40 lines; longer rule
+sets live in one file on disk that the brief names by path, and the worker reads
+the sections the brief points at. Every brief
 carries:
 
 - the exact piece of work and the files it owns;
@@ -79,8 +82,8 @@ carries:
   scratch subdir: `.scratch/<shelf>/<your-agent-name>/`.
 - Git: path-scoped reads only (`git diff <ref> -- <paths>`,
   `git show <ref>:<path>`). Undo by rewriting the file. No tree-level git.
-- Read discipline: for a file over about 300 lines, Grep for the symbol and Read
-  only the enclosing range (offset/limit). Never repeat an identical Read. No
+- Read discipline: keep each tool result under 4 KB: Grep for the symbol and Read
+  only the enclosing range (offset/limit, about 80 lines). Never repeat an identical Read. No
   verification read after an Edit.
 - Gate cadence: run only scoped gates while iterating (the test file you touch,
   plus lint/typecheck at most once per batch). Fix everything you know about,
@@ -105,9 +108,14 @@ file (the one you created) and at the files on disk.
   `make -k lint typecheck test`).
 - Run it through the verification worker, or once yourself with
   `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/scripts/gate.sh" <log> <cmd>` in the foreground: no
-  `run_in_background`, Bash `timeout` set to `600000`.
+  `run_in_background`, Bash `timeout` set to `600000` (above `gate.sh`'s default `-t 540`;
+  for a longer gate pass `-t` and a Bash timeout above it).
 - Every worker brief that runs a gate repeats that rule: foreground, `timeout`
-  `600000`, no `until [ -f <log>.status ]` loops.
+  `600000`, no `until`/`while`/`sleep` polling loops; act on the gate's exit or the
+  background completion notification.
+- `gate.sh` admits at most 2 heavy Rust gates at once (`GATE_HEAVY_SLOTS`) and logs queue
+  position/wait; do not pass `-L` to dodge the lock. Do not poll worker reports either —
+  end your turn after spawning and act on the completion notification.
 - Never run gates one at a time with a turn end between each.
 - After a fix, rerun only the failed gate, not the full sweep.
 - On a crash (`reason=stall|timeout|crash-in-log`, collected not equal to ran),

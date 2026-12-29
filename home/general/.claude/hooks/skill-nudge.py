@@ -112,13 +112,7 @@ def main() -> int:
         else:
             lines.append(f'- `{skill}`{suffix}')
 
-    context = (
-        'Skill nudge (based on the shape of your prompt, not certainty). The '
-        'following skill(s) look relevant:\n'
-        + '\n'.join(lines)
-        + '\nInvoke each matching skill via the Skill tool BEFORE acting on the '
-        'prompt. These are suggestions — skip one only if it is clearly irrelevant.'
-    )
+    context = f'Skill suggestions (invoke any relevant ones via Skill tool before acting).\n{"\n".join(lines)}'
 
     json.dump(
         {

@@ -21,6 +21,9 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+# shellcheck disable=SC1091
+. stack/lib/lease-git.sh
+
 BASE=(docker compose -f stack/docker-compose.yml)
 GPU_OVERRIDE=(-f stack/docker-compose.llama-gpu.yml)
 command_name="${1:-up}"
@@ -102,12 +105,18 @@ approve_lease() {
   load_admin_token
   local session="${OPENCODE_SESSION_ID:-${LLAMA_SESSION:-${USER:-agent}-llama}}"
   local ttl="${LLAMA_TTL:-1h}"
+  local repo actions
+  repo="${OPENCODE_LEASE_REPO:-$(detect_lease_repo)}"
+  local -a args=(--session "$session" --model qwen-local --ttl "$ttl")
+  if [[ -n "$repo" ]]; then
+    actions="${OPENCODE_LEASE_ACTIONS:-contents:write,pull_requests:write,issues:write}"
+    args+=(--service all --repo "$repo" --action "$actions")
+  else
+    echo "llama: no GitHub origin detected; lease covers litellm only" >&2
+    args+=(--service litellm)
+  fi
   echo "llama: approving a qwen-local lease (session=$session ttl=$ttl)"
-  ./bin/lease approve \
-    --session "$session" \
-    --service litellm \
-    --model qwen-local \
-    --ttl "$ttl"
+  ./bin/lease approve "${args[@]}"
   cat <<EOF
 
 llama: local model is ready.

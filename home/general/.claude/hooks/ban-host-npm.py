@@ -175,9 +175,10 @@ def main() -> int:
     if COMPOUND_RE.search(rest):
         return deny(
             'Host npm is banned and auto-redirected into Docker, but this command is '
-            'too compound to redirect safely. Run the npm command on its own, '
-            'optionally prefixed by a single `cd <dir> &&` — no extra `&&`, `||`, '
-            '`;`, `|`, newlines, or `$(...)`/backtick subshells.'
+            'too compound to redirect safely. Run the npm command on its own: '
+            f"`make frontend-run CMD={shlex.quote(rest)}` (or `make test-ui` / "
+            '`make check-ui` for tests/typecheck). Only one `cd <dir> && npm ...` per call; '
+            'no extra `&&`, `||`, `;`, `|`, newlines, or `$(...)`/backtick subshells.'
         )
 
     try:
@@ -207,12 +208,9 @@ def main() -> int:
 
     if exe in NON_NPM:
         return deny(
-            f'Host JS package managers are banned. The Claude-Code npm redirect only '
-            f'dockerizes plain `npm` (it rewrites package.json/package-lock.json in a '
-            f'throwaway container); it does NOT handle `{exe}`. For build/test/run use '
-            f'your project\'s docker compose. If you need {exe} for dependency work, '
-            f'add the dependency with `npm install` instead, or run it in your dev '
-            f'container.'
+            f'Host JS package managers are banned; the redirect only handles plain `npm`. '
+            f"Run it inside Docker instead: `make frontend-run CMD={shlex.quote(rest)}` "
+            f"(or add the dependency with `npm install`)."
         )
 
     if exe != 'npm':
@@ -258,12 +256,15 @@ def main() -> int:
         )
 
     # Any other / unknown npm subcommand.
+    hint = f"`make frontend-run CMD={shlex.quote(rest)}`"
+    if subcmd in ('test', 't'):
+        hint = "`make test-ui` (scoped: `make test-ui K='src/<file>.test.ts'`) or " + hint
+    elif subcmd in ('run', 'start'):
+        hint = '`make build-ui` for a production build, `make gen` for codegen, or ' + hint
     return deny(
         f'Host npm is banned. `npm {subcmd or "(no subcommand)"}` is not a dependency '
-        'mutation, so it is not auto-dockerized. Only dependency mutations '
-        '(install/i/add/uninstall/remove/rm/un/update/up/dedupe/ci/prune) are '
-        'transparently redirected into a container. For build/test/run/exec use your '
-        'project\'s docker compose.'
+        'mutation, so it is not auto-dockerized. Use ' + hint + '. Only dependency mutations '
+        '(install/i/add/uninstall/remove/rm/un/update/up/dedupe/ci/prune) are transparently redirected.'
     )
 
 

@@ -85,8 +85,8 @@ re-read anything quoted in the brief.
 
 ## Read discipline (for you and every agent you spawn)
 
-For any file over ~300 lines, don't Read from the top: Grep for the symbol you
-need and Read only the enclosing range (offset/limit). Whole-file reads are for
+Keep each read under 4 KB (about 80 lines): Grep for the symbol and Read only the
+enclosing range (offset/limit). Whole-file reads are for
 small files, or one orientation pass per file at most. Pass this rule down in
 every research brief.
 

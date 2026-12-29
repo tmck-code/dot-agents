@@ -24,7 +24,7 @@
  */
 import type { Plugin } from "@opencode/plugin"
 import { spawn } from "node:child_process"
-import { appendFileSync, existsSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
 
@@ -71,7 +71,7 @@ const PRE_TOOL: HookSpec[] = [
   { file: "no-long-sleep.py", tools: ["Bash"] },
   { file: "subagent-git-tree-guard.py", tools: ["Bash"] },
   { file: "nudge-delegate.py", tools: ["Bash", "Read", "Edit", "Write", "Grep", "Glob"] },
-  { file: "subagent-file-handoff.py", tools: ["Agent"] },
+  { file: "subagent-file-handoff.py", tools: ["Agent", "SendMessage"] },
 ]
 
 const SESSION_TTL_MS = 30_000
@@ -259,6 +259,52 @@ function toolPayload(
   }
 }
 
+/** Hard ceiling on tool output that enters the model context. Full output is kept on disk. */
+const OUTPUT_CAP_BYTES = Number(process.env.OPENCODE_OUTPUT_CAP_BYTES || 4096)
+const OUTPUT_CAPPED_TOOLS = new Set(["Bash", "Read", "Grep", "Glob"])
+const OUTPUT_DIR = process.env.OPENCODE_TOOL_OUTPUT_DIR || "/tmp/opencode/tool-output"
+
+function utf8Bytes(text: string): number {
+  return new TextEncoder().encode(text).length
+}
+
+function truncateUtf8(text: string, maxBytes: number): { head: string; bytes: number } {
+  const encoded = new TextEncoder().encode(text)
+  if (encoded.length <= maxBytes) return { head: text, bytes: encoded.length }
+  return { head: new TextDecoder().decode(encoded.slice(0, maxBytes)), bytes: encoded.length }
+}
+
+/** Cap the visible result of bash/read/grep/glob at 4 KB; save the full text to a file. */
+function capResult(event: any, claudeTool: string): void {
+  if (!OUTPUT_CAPPED_TOOLS.has(claudeTool)) return
+  const result = event.result
+  if (!result || typeof result !== "object") return
+  const content = result.content
+  let full = ""
+  if (typeof content === "string") full = content
+  else if (Array.isArray(content)) {
+    full = content
+      .filter((part: any) => part && part.type === "text" && typeof part.text === "string")
+      .map((part: any) => part.text)
+      .join("\n")
+  }
+  if (!full || utf8Bytes(full) <= OUTPUT_CAP_BYTES) return
+  const { head, bytes } = truncateUtf8(full, OUTPUT_CAP_BYTES)
+  const safeId = String(event.id || Date.now()).replace(/[^\w.-]/g, "_")
+  const path = join(OUTPUT_DIR, `${claudeTool.toLowerCase()}-${safeId}.txt`)
+  try {
+    mkdirSync(OUTPUT_DIR, { recursive: true })
+    writeFileSync(path, full)
+  } catch {
+    // Capping still applies if the scratch directory is unavailable.
+  }
+  const note = `\n\n[output capped at ${OUTPUT_CAP_BYTES} bytes (was ${bytes}); full output: ${path}]`
+  const capped = head + note
+  if (typeof content === "string") result.content = capped
+  else if (Array.isArray(content)) result.content = [{ type: "text", text: capped }]
+  else result.content = capped
+}
+
 function appendResult(result: any, text: string): void {
   if (!result || typeof result !== "object") return
   if (typeof result.content === "string") {
@@ -370,6 +416,7 @@ export default {
       const claudeTool = claudeToolName(event.tool)
       if (!claudeTool) return
 
+      capResult(event, claudeTool)
       const session = await getSession(ctx, event.sessionID)
       const cwd = cwdOf(ctx, session)
 

@@ -11,6 +11,7 @@
 #   ./run.sh --with-ssh          # mount ~/.ssh and forward the agent
 #   ./run.sh --with-gh           # mount ~/.config/gh read-only
 #   ./run.sh --read-only         # read-only rootfs with tmpfs and named volumes
+#   ./run.sh --share ./file.zip  # mount a host file/dir read-only (in-repo: at the same relative path)
 #
 # Safe mode requires the local stack (Squid, broker, LiteLLM) to be healthy, a
 # lease token to exist and a Docker engine that isolates container uids from the
@@ -67,6 +68,8 @@ with_ssh=0
 with_gh=0
 read_only=0
 allow_rootful=0
+share_paths=()
+share_targets=()
 
 usage() {
   cat <<'EOF'
@@ -93,6 +96,9 @@ Options:
   --with-ssh       mount ~/.ssh read-only and forward SSH_AUTH_SOCK on Linux
   --with-gh        mount ~/.config/gh read-only
   --read-only      run the agent root filesystem read-only
+  --share PATH     mount a host file or directory read-only (repeatable).
+                   Paths inside the repo appear at the same relative path in
+                   the session clone; other paths keep their absolute path.
   -h, --help       show this help
 
 Safe mode (the default) attaches the container to the internal
@@ -147,6 +153,27 @@ log_event() {
 }
 
 # ---- repo and session helpers ---------------------------------------------------
+# github_ssh_to_https URL: print https://github.com/OWNER/REPO.git for a GitHub
+# SSH remote URL, else print nothing. Pure: no git, no network.
+github_ssh_to_https() {
+  local url="$1" owner repo
+  local re_scp='^git@[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm]:([^/]+)/([^/]+)$'
+  local re_ssh='^ssh://(git@)?[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm](:22)?/([^/]+)/([^/]+)$'
+  if [[ "$url" =~ $re_scp ]]; then
+    owner="${BASH_REMATCH[1]}" repo="${BASH_REMATCH[2]}"
+  elif [[ "$url" =~ $re_ssh ]]; then
+    owner="${BASH_REMATCH[3]}" repo="${BASH_REMATCH[4]}"
+  else
+    return 0
+  fi
+  repo="${repo%.git}"
+  local name_re='^[A-Za-z0-9_.][A-Za-z0-9_.-]*$'
+  [[ "$owner" =~ $name_re && "$repo" =~ $name_re ]] || return 0
+  [[ "$owner" != *..* && "$repo" != *..* ]] || return 0
+  [[ "$owner" != . && "$repo" != . ]] || return 0
+  printf 'https://github.com/%s/%s.git\n' "$owner" "$repo"
+}
+
 resolve_repo_root() {
   # Repo to expose. Default to the git root of the caller's directory, so
   # running from a subdirectory uses the whole repo; fall back to $PWD outside
@@ -159,6 +186,25 @@ resolve_repo_root() {
     exit 1
   fi
   REPO_ROOT="$(cd "$REPO_ROOT" && pwd -P)"
+}
+
+# Resolve --share paths against the caller's working directory and require that
+# every one exists. Prints the canonical path.
+resolve_share_path() {
+  local path="$1"
+  if [[ -z "$path" ]]; then
+    echo "error: --share needs a non-empty path" >&2
+    return 1
+  fi
+  if [[ ! -e "$path" ]]; then
+    echo "error: --share path does not exist: $path" >&2
+    return 1
+  fi
+  if command -v realpath >/dev/null 2>&1; then
+    realpath "$path"
+  else
+    python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$path"
+  fi
 }
 
 # Sets git_common to the absolute git common dir of REPO_ROOT, or "".
@@ -301,7 +347,8 @@ cmd_sessions() {
 }
 
 # clean <session-id>. The agent uid owns the files it wrote, so the host user
-# cannot delete them. A one-shot container as the agent uid removes work/.
+# cannot delete them. A one-shot container as the agent uid removes work/ and
+# state/.
 cmd_clean() {
   local id="${1:-}" dir
   require_jq
@@ -319,11 +366,12 @@ cmd_clean() {
   # delete the entries it created.
   chmod 0777 "$dir"
   [[ ! -d "$dir/work" ]] || chmod 0777 "$dir/work"
+  [[ ! -d "$dir/state" ]] || chmod 0777 "$dir/state"
   docker run --rm \
     --user "$AGENT_UID:$AGENT_GID" --network none --cap-drop=ALL \
     --security-opt=no-new-privileges \
     -v "$dir:/session" \
-    --entrypoint rm "$IMAGE" -rf /session/work
+    --entrypoint rm "$IMAGE" -rf /session/work /session/state
   rm -rf "$dir"
   log_event session.clean ok "" "$REPO_ROOT" \
     "$(jq -nc --arg session_id "$id" '{session_id: $session_id}')"
@@ -348,6 +396,18 @@ while [[ $# -gt 0 ]]; do
     --with-ssh) with_ssh=1; shift ;;
     --with-gh) with_gh=1; shift ;;
     --read-only) read_only=1; shift ;;
+    --share)
+      if [[ $# -lt 2 ]]; then
+        echo "error: --share needs a path" >&2
+        exit 2
+      fi
+      share_paths+=("$2")
+      shift 2
+      ;;
+    --share=*)
+      share_paths+=("${1#--share=}")
+      shift
+      ;;
     -h|--help) usage; exit 0 ;;
     --) shift; break ;;
     -*) break ;;
@@ -356,6 +416,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 resolve_repo_root
+
+if (( ${#share_paths[@]} > 0 )); then
+  resolved_share_paths=()
+  for share_path in "${share_paths[@]}"; do
+    resolved="$(resolve_share_path "$share_path")" || exit 2
+    resolved_share_paths+=("$resolved")
+  done
+  share_paths=("${resolved_share_paths[@]}")
+fi
 
 # Session id: also the lease --session name. Export it so approve_lease callers
 # (stack/online.sh, stack/llama.sh) and the container see the same value.
@@ -542,7 +611,7 @@ EOF
 # agent. Report them with the command that removes them.
 check_volume_ownership() {
   local volume
-  for volume in opencode-data opencode-state opencode-cache opencode-audit; do
+  for volume in opencode-data opencode-cache opencode-audit; do
     docker volume inspect "$volume" >/dev/null 2>&1 || continue
     if ! docker run --rm --network none --cap-drop=ALL --security-opt=no-new-privileges \
         -v "$volume:/v" --entrypoint test "$IMAGE" -w /v >/dev/null 2>&1; then
@@ -601,12 +670,16 @@ create_session_workspace() {
   WORK_DIR="$SESSION_DIR/work"
   mkdir -m 0700 "$SESSION_DIR"
   mkdir -m 0777 "$WORK_DIR"
+  # Per-session state keeps OpenCode's service.json registration isolated, so
+  # concurrent containers do not replace each other's managed service and loop
+  # restarting it.
+  mkdir -m 0777 "$SESSION_DIR/state"
 
   origin_url="$(git -C "$REPO_ROOT" config --get remote.origin.url 2>/dev/null || true)"
   if [[ "$origin_url" == https://* ]]; then
     origin_url="$(sed -E 's#^(https://)[^/@]*@#\1#' <<<"$origin_url")"
   else
-    origin_url=""
+    origin_url="$(github_ssh_to_https "$origin_url")"
   fi
 
   # Clone from the common dir (the only host git path mounted, read-only). With
@@ -645,6 +718,64 @@ create_session_workspace() {
     > "$SESSION_DIR/session.json"
 }
 
+# Maps each --share path to its container path. Paths inside the repo are
+# mounted inside the session clone at the same relative path, with an empty
+# placeholder created at the mount point. Paths outside the repo keep their
+# absolute host path.
+prepare_share_targets() {
+  local path rel target kind
+  local -a entries=()
+  share_targets=()
+  for path in "${share_paths[@]}"; do
+    if [[ "$path" == "$REPO_ROOT"/* ]]; then
+      rel="${path#"$REPO_ROOT"/}"
+      if git -C "$REPO_ROOT" cat-file -e "HEAD:$rel" 2>/dev/null; then
+        echo "error: --share path is tracked in the repository: $rel" >&2
+        echo "       Tracked files are already in the session clone." >&2
+        return 1
+      fi
+      target="$WORK_DIR/$rel"
+      if [[ -d "$path" ]]; then
+        kind="dir"
+      else
+        kind="file"
+      fi
+      entries+=("$target" "$kind")
+      share_targets+=("$target")
+    else
+      share_targets+=("$path")
+    fi
+  done
+  (( ${#entries[@]} > 0 )) || return 0
+  docker run --rm \
+    --user "$AGENT_UID:$AGENT_GID" --network none --cap-drop=ALL \
+    --security-opt=no-new-privileges --env HOME=/tmp \
+    -v "$WORK_DIR:$WORK_DIR" \
+    --entrypoint bash "$IMAGE" -ec '
+      work=$1
+      shift
+      while (( $# >= 2 )); do
+        target=$1 kind=$2
+        shift 2
+        case "$target" in
+          "$work"/*) ;;
+          *) echo "error: invalid share target: $target" >&2; exit 1 ;;
+        esac
+        parent=$(dirname "$target")
+        if [[ -e "$parent" && ! -d "$parent" ]]; then
+          echo "error: --share parent is not a directory: ${parent#"$work"/}" >&2
+          exit 1
+        fi
+        mkdir -p "$parent"
+        if [[ -e "$target" || -L "$target" ]]; then
+          echo "error: --share target already exists in the session clone: ${target#"$work"/}" >&2
+          exit 1
+        fi
+        if [[ "$kind" == dir ]]; then mkdir "$target"; else : > "$target"; fi
+      done
+    ' bash "$WORK_DIR" "${entries[@]}"
+}
+
 # ---- host config/state dirs -------------------------------------------------------
 # Create them as the host user first so Docker does not create them as root on
 # first mount.
@@ -664,6 +795,36 @@ DATA_DIR="$(cd "$DATA_DIR" && pwd -P)"
 STATE_DIR="$(cd "$STATE_DIR" && pwd -P)"
 CACHE_DIR="$(cd "$CACHE_DIR" && pwd -P)"
 
+# Build the staged, read-only copy of the OpenCode config dir at <dest>.
+# OpenCode v2 keeps its background-server config (service.json) in the config
+# dir. A session must not see the host's copy (mode 0600, holds the host server
+# password), and OpenCode fails on a read-only dir when the file is missing. So
+# each session gets its own service.json with its own password. node_modules is
+# not copied; it is mounted read-only from the host onto the empty dir here.
+stage_opencode_config() {
+  local dest="$1" entry name
+  mkdir -p "$dest"
+  chmod 0755 "$dest"
+  shopt -s dotglob nullglob
+  for entry in "$CONFIG_DIR"/*; do
+    name="${entry##*/}"
+    [[ "$name" == service.json || "$name" == node_modules ]] && continue
+    (umask 022; cp -RL --no-preserve=ownership "$entry" "$dest/$name" 2>/dev/null \
+      || cp -RL "$entry" "$dest/$name") \
+      || echo "warning: could not fully copy $entry into the staged OpenCode config dir" >&2
+  done
+  shopt -u dotglob nullglob
+  [[ -d "$CONFIG_DIR/node_modules" ]] && mkdir -p "$dest/node_modules"
+  # Host config files can be mode 0600 (OpenCode rewrites cli.json that way,
+  # and some linked files are 0600). The container agent uid must be able to
+  # read every staged file.
+  find "$dest" -type d -exec chmod 0755 {} +
+  find "$dest" -type f -exec chmod 0644 {} +
+  printf '{\n  "hostname": "127.0.0.1",\n  "password": "%s"\n}\n' \
+    "$(openssl rand -hex 32)" > "$dest/service.json"
+  chmod 0644 "$dest/service.json"
+}
+
 # Build the staged, read-only copy of the Claude config dir at <dest>. Only the
 # CLAUDE_ALLOW_DIRS entries are copied (symlinks dereferenced). settings.json is
 # rewritten to keep only hooks, permissions and model, plus env entries whose
@@ -679,6 +840,9 @@ stage_claude_dir() {
       cp -RL --no-preserve=ownership "$CLAUDE_DIR/$entry" "$dest/$entry" 2>/dev/null \
         || cp -RL "$CLAUDE_DIR/$entry" "$dest/$entry"
     ) || echo "warning: could not fully copy $CLAUDE_DIR/$entry into the staged Claude dir" >&2
+    # .trash holds deleted entries (mode 0700); it is not config and the agent
+    # uid cannot read it, so drop it from the staged copy.
+    rm -rf "$dest/$entry/.trash"
   done
   if [[ -f "$CLAUDE_DIR/settings.json" ]]; then
     if ! jq '{hooks, permissions, model}
@@ -790,9 +954,14 @@ if (( ! unsafe )); then
   (( allow_rootful )) || check_isolation_backend
   check_volume_ownership
   check_other_readable "$git_common/objects" || exit 1
+  for share_path in "${share_paths[@]}"; do
+    check_other_readable "$share_path" || exit 1
+  done
   safe_preflight
   create_session_workspace
+  prepare_share_targets || exit 1
   stage_claude_dir "$SESSION_DIR/claude"
+  stage_opencode_config "$SESSION_DIR/opencode-config"
   if ! check_other_readable "$SESSION_DIR/claude"; then
     echo "       Session $SESSION_ID was created; remove it with: run.sh clean $SESSION_ID" >&2
     exit 1
@@ -912,9 +1081,29 @@ else
   add_git_config "safe.directory" "$WORK_DIR"
 fi
 
-# Claude-compatible skills live in ~/.claude and, for OpenCode, ~/.agents.
+if (( unsafe )); then
+  share_targets=("${share_paths[@]}")
+fi
+for i in "${!share_paths[@]}"; do
+  share_path="${share_paths[i]}"
+  share_target="${share_targets[i]}"
+  docker_args+=(-v "$share_path:$share_target:ro")
+  if [[ "$share_target" == "$share_path" ]]; then
+    printf 'Sharing (read-only): %s\n' "$share_path" >&2
+  else
+    printf 'Sharing (read-only): %s -> %s\n' "$share_path" "$share_target" >&2
+  fi
+done
+if (( ${#share_targets[@]} > 0 )); then
+  share_list="$(printf '%s\n' "${share_targets[@]}")"
+  docker_args+=(--env "OPENCODE_SHARED_FILES=$share_list")
+fi
+
+# Skills are deployed to ~/.agents (read by OpenCode and DSH) and mirrored
+# into ~/.claude for Claude Code.
 # Config and plugins are read-only: a session may edit the repo, not its own
-# policy. State and cache go to dedicated volumes in safe mode.
+# policy. State is per session; data and cache go to dedicated volumes in safe
+# mode.
 if (( unsafe )); then
   docker_args+=(
     -v "$CLAUDE_DIR:/home/agent/.claude"
@@ -926,12 +1115,16 @@ if (( unsafe )); then
 else
   docker_args+=(
     -v "$SESSION_DIR/claude:/home/agent/.claude:ro"
-    -v "$CONFIG_DIR:/home/agent/.config/opencode:ro"
+    -v "$SESSION_DIR/opencode-config:/home/agent/.config/opencode:ro"
     -v "opencode-data:/home/agent/.local/share/opencode"
-    -v "opencode-state:/home/agent/.local/state/opencode"
+    -v "$SESSION_DIR/state:/home/agent/.local/state/opencode"
     -v "opencode-cache:/home/agent/.cache/opencode"
     -v "opencode-audit:/var/log/opencode"
   )
+fi
+
+if (( ! unsafe )) && [[ -d "$CONFIG_DIR/node_modules" ]]; then
+  docker_args+=(-v "$CONFIG_DIR/node_modules:/home/agent/.config/opencode/node_modules:ro")
 fi
 
 if [[ -d "$HOME/.agents" ]]; then
@@ -1063,7 +1256,7 @@ else
       -v "opencode-home-local:/home/agent/.local"
       -v "opencode-home-npm:/home/agent/.npm"
       -v "opencode-cache:/home/agent/.cache/opencode"
-      -v "opencode-state:/home/agent/.local/state/opencode"
+      -v "$SESSION_DIR/state:/home/agent/.local/state/opencode"
       -v "opencode-data:/home/agent/.local/share/opencode"
       -v "opencode-audit:/var/log/opencode"
     )
