@@ -576,7 +576,15 @@ A library of 48 hand-drawn icons lives in `references/icons/` (one `.excalidraw`
 
 **When not to use**
 - Do not decorate every box. Use one icon per concept.
-- Keep the icon next to or inside its container. Never replace the label with an icon.
+- Do not leave an icon floating beside its node or far from it.
+
+**Placement and text (from the user's hand-edit of scene `6PzhWZbm6GH`)**
+- The icon replaces the system's name. Remove text the icon already says ("Buildkite pipeline", "S3 bucket"). Keep only text that adds a fact (`.buildkite/pipeline.yml`, "private").
+- Keep the box. Do not replace the whole node with the icon.
+- Node badge: the icon overlaps the top-left corner of its box. About 50 to 60 px on the larger side. Icon centre is near the box corner.
+- Group badge: the icon overlaps the top-left corner of the dashed group container, 43 px, at `group.x - 26, group.y - 26`. The group title sits after it at `group.x + 22, group.y - 26`.
+- The node takes its icon's colour, from the palette: Buildkite box is green (`#b2f2bb` / `#2f9e44`), S3 box is yellow (`#ffec99` / `#f08c00`). Tint a hand-drawn icon to match its box (S3: stroke `#f08c00`, tile `#fff9db`).
+- Strip `boundElements` entries that do not point at a text or arrow element before upload. The API rejects them.
 
 **Pick one**
 - `python3 scripts/icon.py list [query]` prints name, size and tags. The query matches names and tags.
@@ -597,6 +605,7 @@ python3 scripts/icon.py add diagram.excalidraw postgresql --x 300 --y 620 --size
 - Inline markers: height about 1.5 to 2 times the body font size.
 - Standalone node icons: 80 to 120 px.
 - Status markers: 24 to 40 px.
+- Corner badges: 50 to 60 px on a node, 43 px on a group container.
 - Use one size per role across the diagram.
 
 **Grouping and images**
@@ -813,4 +822,4 @@ docker build -t excalidraw-render .
 26. **Readable at export size**: Text is legible in the rendered PNG
 27. **Balanced composition**: No large empty voids or overcrowded regions
 28. **Spacing minimums**: Node gaps at least one node height (20 px between boxes in one top-aligned row); text padding at least 20 px horizontal by 12 px vertical; about 10 nodes or fewer per diagram
-29. **Icons render and match**: Every icon is visible in the PNG (no blank image boxes), sits next to its label, and icons of the same role share one size
+29. **Icons render and match**: Every icon is visible in the PNG (no blank image boxes), overlaps the top-left corner of its node or group, its node has no text that repeats the icon, and icons of the same role share one size
